@@ -7,7 +7,9 @@
   "scripts": {
     "start": "./start.sh",
     "dev": "node --watch src/server.js",
-    "server": "node src/server.js"
+    "server": "node src/server.js",
+    "build": "echo 'No build step required for backend'",
+    "prod": "node src/server.js"
   },
   "keywords": [
     "ai",
