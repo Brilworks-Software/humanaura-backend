@@ -164,89 +164,10 @@ class BrowserController {
 
   /**
    * Launches a new Chrome browser instance
-   * Uses headed mode for visibility - browser window will be visible for inspection
-   * Supports persistent user data directory to maintain logged-in sessions
+   * Uses Playwright's managed Chromium for both production and development
    */
   async launch(reuseExisting = true) {
-    // First, try to connect to existing Chrome browser via CDP
-    if (reuseExisting) {
-      try {
-        // Try to connect to existing Chrome instance on default CDP port
-        const cdpUrl = 'http://localhost:9222';
-        console.log('🔗 Attempting to connect to existing Chrome browser...');
-        
-        this.browser = await chromium.connectOverCDP(cdpUrl);
-        const contexts = this.browser.contexts();
-        
-        if (contexts && contexts.length > 0) {
-          // Use existing context
-          this.context = contexts[0];
-          console.log('✓ Connected to existing Chrome browser');
-        } else {
-          // Create new context in existing browser
-          this.context = await this.browser.newContext({
-            viewport: { width: 1920, height: 1080 },
-            userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-            colorScheme: 'light',
-            extraHTTPHeaders: {
-              'Accept-Language': 'en-US,en;q=0.9',
-            },
-          });
-          console.log('✓ Created new context in existing Chrome browser');
-        }
-        
-        // Get or create a page
-        const pages = this.context.pages();
-        if (pages && pages.length > 0) {
-          // Use existing page or create new tab
-          this.page = pages[0];
-          this.pages.set('main', this.page);
-        } else {
-          // Create new tab
-          this.page = await this.context.newPage();
-          this.pages.set('main', this.page);
-        }
-        
-        this.activeTabId = 'main';
-        
-        // Initialize components
-        this.virtualMouse = new VirtualMouse(this.page);
-        await this.virtualMouse.enable();
-        this.domInspector = new DOMInspector(this.page);
-        this.scraper = new WebScraper(this.page);
-        this.selectorHelper = new SelectorHelper(this.page);
-        
-        // Initialize Vision Provider
-        const visionProviderType = process.env.VISION_PROVIDER || 'gemini';
-        try {
-          if (visionProviderType === 'openai') {
-            const OpenAIVisionProvider = (await import('./vision-provider-openai.js')).default;
-            this.visionProvider = new OpenAIVisionProvider();
-          } else if (visionProviderType === 'hybrid') {
-            const HybridVisionProvider = (await import('./vision-provider-hybrid.js')).default;
-            this.visionProvider = new HybridVisionProvider(this.page);
-          } else {
-            this.visionProvider = new VisionProvider('auto');
-          }
-        } catch (e) {
-          console.warn('Vision provider not available:', e.message);
-        }
-        
-        await this.page.waitForLoadState('domcontentloaded');
-        await this.page.bringToFront();
-        
-        console.log('✓ Successfully connected to your existing Chrome browser');
-        return;
-      } catch (e) {
-        console.log('⚠️ Could not connect to existing Chrome. Make sure Chrome is running with remote debugging enabled.');
-        console.log('   To enable: Close Chrome, then run: /Applications/Google\\ Chrome.app/Contents/MacOS/Google\\ Chrome --remote-debugging-port=9222');
-        console.log('   Or launch Chrome with: open -a "Google Chrome" --args --remote-debugging-port=9222');
-        console.log('   Falling back to launching new browser...');
-      }
-    }
-    
     // Check if context is already running and reuse it
-    // For launchPersistentContext, we check the context, not the browser
     if (reuseExisting && this.context) {
       try {
         // Check if context is still valid by trying to get pages
@@ -286,33 +207,35 @@ class BrowserController {
       }
     }
     
-    // If CDP connection failed, try to use default Chrome profile or launch without persistent context
-    // This avoids profile conflicts when Chrome is already running
-    console.log('⚠️ Could not connect to existing Chrome. Launching new browser instance...');
+    // Use Playwright's managed Chromium (works in both production and development)
+    // Allow headless mode to be controlled via environment variable, default to false for visibility
+    const headless = process.env.HEADLESS === 'true' || process.env.NODE_ENV === 'production';
     
-    // Try to launch without persistent context first (uses default profile or temp)
-    // This avoids the profile lock issue
+    console.log('🚀 Launching browser with Playwright managed Chromium...');
+    
+    const launchOptions = {
+      headless: headless,
+      slowMo: headless ? 0 : 100,
+      args: [
+        '--start-maximized',
+        '--disable-blink-features=AutomationControlled',
+        '--disable-dev-shm-usage',
+        '--no-sandbox',
+        '--disable-web-security',
+        '--disable-features=IsolateOrigins,site-per-process',
+        '--disable-site-isolation-trials',
+        '--disable-features=ImprovedCookieControls,LazyFrameLoading,GlobalMediaControls,DestroyProfileOnBrowserClose,MediaRouter,DialMediaRouteProvider,AcceptCHFrame,AutoExpandDetailsElement,CertificateTransparencyComponentUpdater,AvoidUnnecessaryBeforeUnloadCheckSync,Translate',
+        '--disable-blink-features=AutomationControlled',
+        '--exclude-switches=enable-automation',
+        '--disable-infobars',
+        '--window-size=1920,1080',
+        '--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+      ],
+    };
+    
+    // Launch browser using Playwright's managed Chromium
     try {
-      this.browser = await chromium.launch({
-        headless: false,
-        channel: 'chrome',
-        slowMo: 100,
-        args: [
-          '--start-maximized',
-          '--disable-blink-features=AutomationControlled',
-          '--disable-dev-shm-usage',
-          '--no-sandbox',
-          '--disable-web-security',
-          '--disable-features=IsolateOrigins,site-per-process',
-          '--disable-site-isolation-trials',
-          '--disable-features=ImprovedCookieControls,LazyFrameLoading,GlobalMediaControls,DestroyProfileOnBrowserClose,MediaRouter,DialMediaRouteProvider,AcceptCHFrame,AutoExpandDetailsElement,CertificateTransparencyComponentUpdater,AvoidUnnecessaryBeforeUnloadCheckSync,Translate',
-          '--disable-blink-features=AutomationControlled',
-          '--exclude-switches=enable-automation',
-          '--disable-infobars',
-          '--window-size=1920,1080',
-          '--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-        ],
-      });
+      this.browser = await chromium.launch(launchOptions);
       
       this.context = await this.browser.newContext({
         viewport: { width: 1920, height: 1080 },
@@ -333,9 +256,9 @@ class BrowserController {
         },
       });
       
-      console.log('✓ Launched new browser instance (non-persistent)');
+      console.log(`✓ Launched browser instance (${headless ? 'headless' : 'headed'})`);
     } catch (launchError) {
-      // If that fails, try with a unique profile directory
+      // If launch fails, try with a unique profile directory as fallback
       console.log('⚠️ Standard launch failed, trying with unique profile...');
       const os = await import('os');
       const path = await import('path');
@@ -350,10 +273,9 @@ class BrowserController {
       }
       
       // Launch persistent context with unique user data directory
-      this.context = await chromium.launchPersistentContext(userDataDir, {
-        headless: false,
-        channel: 'chrome',
-        slowMo: 100,
+      const persistentOptions = {
+        headless: headless,
+        slowMo: headless ? 0 : 100,
         args: [
           '--start-maximized',
           '--disable-blink-features=AutomationControlled',
@@ -363,7 +285,9 @@ class BrowserController {
         viewport: { width: 1920, height: 1080 },
         userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         colorScheme: 'light',
-      });
+      };
+      
+      this.context = await chromium.launchPersistentContext(userDataDir, persistentOptions);
       
       // Get browser instance from context
       this.browser = this.context.browser();
