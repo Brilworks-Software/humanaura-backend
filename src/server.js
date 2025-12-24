@@ -85,6 +85,71 @@ function broadcast(message) {
 wss.on('connection', (ws) => {
   console.log('Client connected');
   
+  ws.on('message', async (message) => {
+    try {
+      const data = JSON.parse(message.toString());
+      
+      // Handle screenshot request
+      if (data.type === 'request_screenshot' && data.sessionId) {
+        const agent = activeAgents.get(data.sessionId);
+        if (agent && agent.browser && agent.browser.page) {
+          try {
+            const screenshot = await agent.browser.captureScreenshot();
+            const base64 = screenshot.toString('base64');
+            
+            ws.send(JSON.stringify({
+              type: 'browser_screenshot',
+              sessionId: data.sessionId,
+              image: `data:image/png;base64,${base64}`,
+              timestamp: Date.now(),
+            }));
+          } catch (error) {
+            ws.send(JSON.stringify({
+              type: 'error',
+              message: `Failed to capture screenshot: ${error.message}`,
+            }));
+          }
+        } else {
+          ws.send(JSON.stringify({
+            type: 'error',
+            message: 'Browser not available for this session',
+          }));
+        }
+      }
+      
+      // Handle browser view info request
+      if (data.type === 'request_browser_view' && data.sessionId) {
+        const agent = activeAgents.get(data.sessionId);
+        if (agent && agent.browser && agent.browser.page) {
+          try {
+            const url = await agent.browser.getCurrentUrl();
+            const title = await agent.browser.page.title().catch(() => 'Unknown');
+            
+            ws.send(JSON.stringify({
+              type: 'browser_view',
+              sessionId: data.sessionId,
+              url,
+              title,
+              timestamp: Date.now(),
+            }));
+          } catch (error) {
+            ws.send(JSON.stringify({
+              type: 'error',
+              message: `Failed to get browser view: ${error.message}`,
+            }));
+          }
+        } else {
+          ws.send(JSON.stringify({
+            type: 'error',
+            message: 'Browser not available for this session',
+          }));
+        }
+      }
+    } catch (error) {
+      console.error('WebSocket message error:', error);
+    }
+  });
+  
   ws.on('close', () => {
     console.log('Client disconnected');
   });
@@ -259,6 +324,70 @@ app.get('/api/agent/status/:sessionId', (req, res) => {
     success: true,
     status: agent.getStatus(),
   });
+});
+
+/**
+ * API: Get browser screenshot for a session (returns image directly)
+ */
+app.get('/api/browser/screenshot/:sessionId', async (req, res) => {
+  const { sessionId } = req.params;
+  const agent = activeAgents.get(sessionId);
+  
+  if (!agent) {
+    return res.status(404).set('Content-Type', 'application/json').send(JSON.stringify({ error: 'Agent session not found' }));
+  }
+  
+  try {
+    if (!agent.browser || !agent.browser.page) {
+      return res.status(404).set('Content-Type', 'application/json').send(JSON.stringify({ error: 'Browser not available for this session' }));
+    }
+    
+    const screenshot = await agent.browser.captureScreenshot();
+    
+    // Return image directly as PNG
+    res.set({
+      'Content-Type': 'image/png',
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
+      'Pragma': 'no-cache',
+      'Expires': '0'
+    });
+    res.send(screenshot);
+  } catch (error) {
+    console.error('Screenshot error:', error);
+    res.status(500).set('Content-Type', 'application/json').send(JSON.stringify({ error: error.message }));
+  }
+});
+
+/**
+ * API: Get browser view info (URL, title, etc.)
+ */
+app.get('/api/browser/view/:sessionId', async (req, res) => {
+  const { sessionId } = req.params;
+  const agent = activeAgents.get(sessionId);
+  
+  if (!agent) {
+    return res.status(404).json({ error: 'Agent session not found' });
+  }
+  
+  try {
+    if (!agent.browser || !agent.browser.page) {
+      return res.status(404).json({ error: 'Browser not available for this session' });
+    }
+    
+    const url = await agent.browser.getCurrentUrl();
+    const title = await agent.browser.page.title().catch(() => 'Unknown');
+    
+    res.json({
+      success: true,
+      url,
+      title,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (error) {
+    res.status(500).json({
+      error: error.message,
+    });
+  }
 });
 
 /**
