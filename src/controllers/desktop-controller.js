@@ -5,7 +5,7 @@
  */
 
 import { chromium } from 'playwright';
-import { exec } from 'child_process';
+import { exec, spawn } from 'child_process';
 import { promisify } from 'util';
 
 const execAsync = promisify(exec);
@@ -640,9 +640,24 @@ class DesktopController {
       
       // For other apps, try using system clipboard as fallback
       if (process.platform === 'darwin') {
-        // Copy text to clipboard and paste
-        const { execSync } = await import('child_process');
-        execSync(`echo "${text.replace(/"/g, '\\"')}" | pbcopy`);
+        // Copy text to clipboard using spawn with stdin (safer than echo with shell escaping)
+        await new Promise((resolve, reject) => {
+          const pbcopyProcess = spawn('pbcopy', []);
+          pbcopyProcess.stdin.write(text);
+          pbcopyProcess.stdin.end();
+          
+          pbcopyProcess.on('error', (error) => {
+            reject(new Error(`Failed to copy to clipboard: ${error.message}`));
+          });
+          
+          pbcopyProcess.on('close', (code) => {
+            if (code === 0) {
+              resolve();
+            } else {
+              reject(new Error(`pbcopy exited with code ${code}`));
+            }
+          });
+        });
         
         // Try to paste using AppleScript
         try {
