@@ -154,6 +154,7 @@ Complete task                  → finish(message)
 7. **Check extracted content** - don't extract twice
 8. **Check open apps** - don't launch app if already open
 9. **Finish when done** - use finish() when goal is accomplished
+10. **Handle CAPTCHA pages** - If you see "unusual traffic", "verify you're not a robot", or CAPTCHA pages, use research_and_synthesize() instead of browser actions
 
 ═══════════════════════════════════════════════════════════════
 📤 RESPONSE FORMAT
@@ -256,6 +257,16 @@ RESPOND WITH JSON ONLY. NO EXPLANATIONS OUTSIDE JSON.`;
       ? `\n✅ ALREADY OPEN DESKTOP APPS: ${openApps.join(', ')}\nIMPORTANT: If an app is already open (e.g., "notes"), DO NOT launch it again - go directly to type_text action!`
       : '';
 
+    // Check if page text indicates CAPTCHA
+    const isCaptchaIndicated = pageText.includes('CAPTCHA_PAGE_DETECTED') || 
+                               pageText.toLowerCase().includes('unusual traffic') ||
+                               pageText.toLowerCase().includes('verify you') ||
+                               pageText.toLowerCase().includes('robot');
+    
+    const captchaWarning = isCaptchaIndicated 
+      ? `\n⚠️ CAPTCHA/ROBOT DETECTION PAGE DETECTED!\nThe current page is blocking automated access. If this is a research/search task, use research_and_synthesize() instead of browser actions.`
+      : '';
+
     const prompt = `${this.getSystemPrompt()}
 
 ═══════════════════════════════════════════════════════════════
@@ -264,6 +275,7 @@ RESPOND WITH JSON ONLY. NO EXPLANATIONS OUTSIDE JSON.`;
 🎯 GOAL: ${goal}
 🌐 URL: ${url}
 📄 PAGE TEXT (first 3000 chars): ${pageText.substring(0, 3000)}
+${captchaWarning}
 ${extractedContext}
 ${openAppsContext}
 

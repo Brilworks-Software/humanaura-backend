@@ -121,7 +121,66 @@ class BrowserAgent {
 
         // Get current state - DOM-based approach (faster, more accurate)
         const url = await this.browser.getCurrentUrl();
+        
+        // Check for CAPTCHA/robot detection page
+        const isCaptcha = await this.browser.isCaptchaPage();
+        if (isCaptcha) {
+          console.warn('🚫 CAPTCHA/Robot detection page detected. Attempting to handle...');
+          this.sendUpdate('captcha_detected', {
+            message: 'CAPTCHA/Robot detection page detected. Trying alternative approach...',
+            url: url
+          });
+          
+          // Try to wait a bit and retry, or suggest alternative
+          await this.browser.page.waitForTimeout(3000);
+          
+          // Check if still on CAPTCHA page
+          const stillCaptcha = await this.browser.isCaptchaPage();
+          if (stillCaptcha) {
+            // Suggest using research mode instead or inform user
+            this.sendUpdate('captcha_blocked', {
+              message: 'Unable to proceed due to CAPTCHA/robot detection. Consider using research mode or trying again later.',
+              suggestion: 'Try using research mode instead, or wait a few minutes before retrying.'
+            });
+            
+            // For research tasks, suggest using research_and_synthesize instead
+            if (goal.toLowerCase().includes('research') || goal.toLowerCase().includes('search')) {
+              this.sendUpdate('suggest_research_mode', {
+                message: 'Switching to research mode to avoid CAPTCHA...'
+              });
+              
+              // Use research mode instead
+              const synthesizedResponse = await this.performResearchAndSynthesize(goal, {});
+              this.sendUpdate('research_complete', {
+                result: synthesizedResponse,
+                query: goal
+              });
+              this.status = 'completed';
+              return synthesizedResponse;
+            }
+            
+            // For other tasks, return error
+            this.status = 'error';
+            throw new Error('CAPTCHA/Robot detection page is blocking access. Please try again later or use a different approach.');
+          }
+        }
+        
         const pageText = await this.browser.getPageText();
+        
+        // Skip if CAPTCHA detected in page text
+        if (pageText.includes('CAPTCHA_PAGE_DETECTED')) {
+          // Already handled above, but double-check
+          if (goal.toLowerCase().includes('research') || goal.toLowerCase().includes('search')) {
+            const synthesizedResponse = await this.performResearchAndSynthesize(goal, {});
+            this.sendUpdate('research_complete', {
+              result: synthesizedResponse,
+              query: goal
+            });
+            this.status = 'completed';
+            return synthesizedResponse;
+          }
+          throw new Error('CAPTCHA page detected. Cannot proceed with browser automation.');
+        }
         
         // Get scanned elements from visual scanner
         let scannedElements = [];
@@ -296,7 +355,43 @@ class BrowserAgent {
           observation = await this.browser.executeVisionAction(decision.action);
         } else {
           // DOM-based action (default - uses CSS selectors)
+          // Add human-like delay before actions to avoid detection
+          if (decision.action.type !== 'wait') {
+            await new Promise(resolve => setTimeout(resolve, 500 + Math.random() * 1000)); // 500-1500ms random delay
+          }
+          
           observation = await this.browser.executeAction(decision.action);
+          
+          // Add delay after action to appear more human-like
+          await new Promise(resolve => setTimeout(resolve, 300 + Math.random() * 500)); // 300-800ms random delay
+          
+          // Check if action resulted in CAPTCHA page
+          if (observation && observation.includes('CAPTCHA_BLOCKED')) {
+            console.warn('🚫 CAPTCHA detected after action execution');
+            this.sendUpdate('captcha_blocked', {
+              message: 'CAPTCHA page detected. Cannot proceed with browser automation.',
+              suggestion: 'For research tasks, consider using research mode instead.'
+            });
+            
+            // For research tasks, automatically switch to research mode
+            if (goal.toLowerCase().includes('research') || goal.toLowerCase().includes('search')) {
+              this.sendUpdate('switching_to_research_mode', {
+                message: 'Switching to research mode to avoid CAPTCHA...'
+              });
+              
+              const synthesizedResponse = await this.performResearchAndSynthesize(goal, {});
+              this.sendUpdate('research_complete', {
+                result: synthesizedResponse,
+                query: goal
+              });
+              this.status = 'completed';
+              return synthesizedResponse;
+            }
+            
+            // For other tasks, throw error
+            this.status = 'error';
+            throw new Error('CAPTCHA page is blocking access. Please try again later or use a different approach.');
+          }
           
           // Store extracted content for later use (e.g., writing to notes app)
           if (decision.action.type === 'extract') {

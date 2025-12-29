@@ -233,6 +233,22 @@ class BrowserController {
         '--disable-infobars',
         '--window-size=1920,1080',
         '--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        // Additional stealth flags to avoid detection
+        '--disable-blink-features=AutomationControlled',
+        '--disable-features=IsolateOrigins,site-per-process',
+        '--disable-features=ImprovedCookieControls',
+        '--disable-features=TranslateUI',
+        '--disable-ipc-flooding-protection',
+        '--disable-renderer-backgrounding',
+        '--disable-backgrounding-occluded-windows',
+        '--disable-component-extensions-with-background-pages',
+        '--disable-default-apps',
+        '--mute-audio',
+        '--no-default-browser-check',
+        '--no-first-run',
+        '--no-pings',
+        '--no-zygote',
+        '--use-mock-keychain',
         // Additional flags for headless mode in production
         ...(headless ? [
           '--disable-gpu',
@@ -249,22 +265,30 @@ class BrowserController {
       this.browser = await chromium.launch(launchOptions);
       console.log('Browser instance created successfully');
       
+      // Generate random viewport size to avoid fingerprinting
+      const viewportWidth = 1920 + Math.floor(Math.random() * 100);
+      const viewportHeight = 1080 + Math.floor(Math.random() * 100);
+      
       this.context = await this.browser.newContext({
-        viewport: { width: 1920, height: 1080 },
+        viewport: { width: viewportWidth, height: viewportHeight },
         userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         locale: 'en-US',
         timezoneId: 'America/New_York',
         colorScheme: 'light',
+        // Add stealth scripts to avoid detection
+        javaScriptEnabled: true,
         extraHTTPHeaders: {
           'Accept-Language': 'en-US,en;q=0.9',
-          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8',
           'Accept-Encoding': 'gzip, deflate, br',
           'Connection': 'keep-alive',
           'Upgrade-Insecure-Requests': '1',
           'Sec-Fetch-Dest': 'document',
           'Sec-Fetch-Mode': 'navigate',
           'Sec-Fetch-Site': 'none',
-          'Sec-Fetch-User': '?1'
+          'Sec-Fetch-User': '?1',
+          'Cache-Control': 'max-age=0',
+          'DNT': '1' // Do Not Track
         },
       });
       
@@ -306,25 +330,80 @@ class BrowserController {
       };
       
       try {
-        this.context = await chromium.launchPersistentContext(userDataDir, persistentOptions);
-        
-        // Get browser instance from context
-        this.browser = this.context.browser();
-        console.log('✓ Launched browser with unique profile directory');
+      this.context = await chromium.launchPersistentContext(userDataDir, persistentOptions);
+      
+      // Get browser instance from context
+      this.browser = this.context.browser();
+      console.log('✓ Launched browser with unique profile directory');
+      
+      // Get first page from persistent context
+      const pages = this.context.pages();
+      if (pages.length > 0) {
+        this.page = pages[0];
+      } else {
+        this.page = await this.context.newPage();
+      }
+      this.pages.set('main', this.page);
+      this.activeTabId = 'main';
       } catch (fallbackError) {
         console.error('❌ Fallback launch also failed:', fallbackError.message);
         throw new Error(`Failed to launch browser: ${launchError.message}. Fallback also failed: ${fallbackError.message}`);
       }
     }
     
-    // Create page after browser is launched
+    // Create page after browser is launched (if not already created)
     if (!this.context) {
       throw new Error('Browser context not created');
     }
     
-    this.page = await this.context.newPage();
-    this.pages.set('main', this.page);
-    this.activeTabId = 'main';
+    if (!this.page) {
+      this.page = await this.context.newPage();
+      this.pages.set('main', this.page);
+      this.activeTabId = 'main';
+    }
+    
+    // Add stealth scripts to avoid bot detection (must be done after page creation)
+    await this.page.addInitScript(() => {
+      // Override webdriver property
+      Object.defineProperty(navigator, 'webdriver', {
+        get: () => false,
+      });
+      
+      // Override plugins
+      Object.defineProperty(navigator, 'plugins', {
+        get: () => [1, 2, 3, 4, 5],
+      });
+      
+      // Override languages
+      Object.defineProperty(navigator, 'languages', {
+        get: () => ['en-US', 'en'],
+      });
+      
+      // Override permissions
+      const originalQuery = window.navigator.permissions.query;
+      window.navigator.permissions.query = (parameters) => (
+        parameters.name === 'notifications' ?
+          Promise.resolve({ state: Notification.permission }) :
+          originalQuery(parameters)
+      );
+      
+      // Chrome runtime
+      window.chrome = {
+        runtime: {},
+      };
+      
+      // Override getParameter
+      const getParameter = WebGLRenderingContext.prototype.getParameter;
+      WebGLRenderingContext.prototype.getParameter = function(parameter) {
+        if (parameter === 37445) {
+          return 'Intel Inc.';
+        }
+        if (parameter === 37446) {
+          return 'Intel Iris OpenGL Engine';
+        }
+        return getParameter.call(this, parameter);
+      };
+    });
     
     // Initialize Virtual Mouse (visual cursor and click feedback)
     this.virtualMouse = new VirtualMouse(this.page);
@@ -571,6 +650,56 @@ class BrowserController {
   }
 
   /**
+   * Checks if current page is a CAPTCHA/robot detection page
+   * @returns {Promise<boolean>} True if CAPTCHA detected
+   */
+  async isCaptchaPage() {
+    if (!this.page) return false;
+    
+    try {
+      const url = await this.page.url();
+      const pageText = await this.page.evaluate(() => {
+        return document.body.innerText || document.body.textContent || '';
+      }).catch(() => '');
+      
+      // Check URL patterns
+      const captchaUrlPatterns = [
+        /google\.com\/sorry/,
+        /captcha/,
+        /recaptcha/,
+        /challenge/,
+        /verify.*robot/,
+        /unusual.*traffic/
+      ];
+      
+      if (captchaUrlPatterns.some(pattern => pattern.test(url.toLowerCase()))) {
+        return true;
+      }
+      
+      // Check page text patterns
+      const captchaTextPatterns = [
+        /unusual traffic/i,
+        /verify you.*not a robot/i,
+        /verify you're not a robot/i,
+        /our systems have detected/i,
+        /this page checks to see/i,
+        /captcha/i,
+        /recaptcha/i,
+        /why did this happen/i,
+        /automated queries/i
+      ];
+      
+      if (captchaTextPatterns.some(pattern => pattern.test(pageText))) {
+        return true;
+      }
+      
+      return false;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  /**
    * Extracts detailed page information including structure and interactive elements
    * Uses OCR as fallback if design disappears
    * @returns {Promise<string>} Detailed page information
@@ -579,6 +708,13 @@ class BrowserController {
     if (!this.page) throw new Error('Browser not launched');
     
     try {
+      // Check for CAPTCHA first
+      const isCaptcha = await this.isCaptchaPage();
+      if (isCaptcha) {
+        console.warn('⚠️ CAPTCHA/Robot detection page detected');
+        return 'CAPTCHA_PAGE_DETECTED: This page is blocking automated access. Please try a different approach or wait before retrying.';
+      }
+      
       // Ensure page is fully loaded before extracting text
       await this.waitForPageReady();
       
@@ -939,6 +1075,13 @@ class BrowserController {
           // Ensure all resources including CSS are loaded
           await this.waitForPageReady();
           
+          // Check for CAPTCHA/robot detection page immediately after navigation
+          const isCaptcha = await this.isCaptchaPage();
+          if (isCaptcha) {
+            console.warn('🚫 CAPTCHA/Robot detection page detected after navigation');
+            return `CAPTCHA_BLOCKED: Navigated to ${normalizedUrl} but encountered CAPTCHA/robot detection page. Cannot proceed with browser automation. Consider using research mode instead.`;
+          }
+          
           // Check for saved credentials and attempt auto-login
           try {
             const urlObj = new URL(normalizedUrl);
@@ -951,6 +1094,13 @@ class BrowserController {
               if (loginSuccess) {
                 await this.waitForPageReady();
                 console.log(`✅ Auto-login successful for ${domain}`);
+                
+                // Check again for CAPTCHA after login
+                const isCaptchaAfterLogin = await this.isCaptchaPage();
+                if (isCaptchaAfterLogin) {
+                  console.warn('🚫 CAPTCHA detected after login');
+                  return `CAPTCHA_BLOCKED: Auto-login successful but page shows CAPTCHA. Cannot proceed.`;
+                }
               } else {
                 console.log(`⚠️ Auto-login failed for ${domain}, continuing normally`);
               }

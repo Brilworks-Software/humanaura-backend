@@ -9,27 +9,24 @@ const supabase = createClient(
 
 /**
  * Session Manager - Handles auto-login and session persistence
+ * Credentials are stored ONLY in Supabase database (not in local files)
+ * Browser sessions (cookies/localStorage) are still stored locally for convenience
  */
 class SessionManager {
   constructor() {
     this.sessionsPath = join(process.cwd(), 'sessions.json');
+    // Note: sessions.json is now only used for browser sessions (cookies/localStorage), not credentials
   }
 
   /**
-   * Save login credentials for auto-login
+   * Save login credentials for auto-login (only to Supabase database)
    */
   async saveCredentials(domain, email, password, userId = null) {
     // Normalize domain - remove www. and protocol
     const normalizedDomain = domain.replace(/^https?:\/\//, '').replace(/^www\./, '').toLowerCase();
     console.log(`💾 Saving credentials for domain: ${normalizedDomain} (original: ${domain}), userId: ${userId}`);
     
-    const sessions = this.loadSessions();
-    const key = userId ? `${userId}_${normalizedDomain}` : normalizedDomain;
-    sessions[key] = { email, password, userId, savedAt: Date.now() };
-    writeFileSync(this.sessionsPath, JSON.stringify(sessions, null, 2));
-    console.log(`   ✅ Saved to local file`);
-    
-    // Also save to database
+    // Only save to database (Supabase)
     if (userId) {
       try {
         const { data, error } = await supabase.from('saved_sessions').upsert({
@@ -42,26 +39,28 @@ class SessionManager {
         
         if (error) {
           console.error(`   ⚠️ Failed to save to database: ${error.message}`);
+          throw new Error(`Failed to save credentials: ${error.message}`);
         } else {
-          console.log(`   ✅ Saved to database`);
+          console.log(`   ✅ Saved to database (Supabase)`);
         }
       } catch (dbError) {
         console.error(`   ⚠️ Database save error: ${dbError.message}`);
+        throw new Error(`Failed to save credentials: ${dbError.message}`);
       }
     } else {
-      console.log(`   ⚠️ No userId provided, only saved to local file`);
+      throw new Error('userId is required to save credentials. Credentials are only stored in Supabase database.');
     }
   }
 
   /**
-   * Get saved credentials for domain (checks database first, then local file)
+   * Get saved credentials for domain (only from Supabase database)
    */
   async getCredentials(domain, userId = null) {
     // Normalize domain - remove www. and protocol
     const normalizedDomain = domain.replace(/^https?:\/\//, '').replace(/^www\./, '').toLowerCase();
     console.log(`🔍 Looking for credentials for domain: ${normalizedDomain}, userId: ${userId}`);
     
-    // First check database if userId is provided
+    // Only check database (Supabase) - no local file fallback
     if (userId) {
       try {
         // Try exact match first
@@ -105,23 +104,14 @@ class SessionManager {
           };
         } else {
           console.log(`   ❌ No credentials found in database for ${normalizedDomain}`);
+          return null;
         }
       } catch (error) {
         console.warn('   ⚠️ Failed to get credentials from database:', error.message);
+        return null;
       }
     } else {
-      console.log(`   ⚠️ No userId provided, skipping database lookup`);
-    }
-    
-    // Fallback to local file
-    const sessions = this.loadSessions();
-    const key = userId ? `${userId}_${normalizedDomain}` : normalizedDomain;
-    const localCreds = sessions[key];
-    if (localCreds) {
-      console.log(`   ✅ Found credentials in local file for ${normalizedDomain}`);
-      return localCreds;
-    } else {
-      console.log(`   ❌ No credentials found in local file either`);
+      console.log(`   ⚠️ No userId provided. Credentials are only stored in Supabase database.`);
       return null;
     }
   }
@@ -435,13 +425,31 @@ class SessionManager {
   }
 
   /**
-   * Clear saved session
+   * Clear saved session (only from Supabase database)
    */
-  clearSession(domain, userId = null) {
-    const sessions = this.loadSessions();
-    const key = userId ? `${userId}_${domain}` : domain;
-    delete sessions[key];
-    writeFileSync(this.sessionsPath, JSON.stringify(sessions, null, 2));
+  async clearSession(domain, userId = null) {
+    if (!userId) {
+      console.warn('⚠️ userId is required to clear session. Sessions are only stored in Supabase database.');
+      return;
+    }
+    
+    const normalizedDomain = domain.replace(/^https?:\/\//, '').replace(/^www\./, '').toLowerCase();
+    
+    try {
+      const { error } = await supabase
+        .from('saved_sessions')
+        .delete()
+        .eq('user_id', userId)
+        .eq('domain', normalizedDomain);
+      
+      if (error) {
+        console.error(`⚠️ Failed to delete session from database: ${error.message}`);
+      } else {
+        console.log(`✅ Deleted session for ${normalizedDomain} from database`);
+      }
+    } catch (error) {
+      console.error(`⚠️ Error clearing session: ${error.message}`);
+    }
   }
 }
 
