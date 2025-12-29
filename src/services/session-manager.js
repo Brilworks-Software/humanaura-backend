@@ -19,30 +19,111 @@ class SessionManager {
    * Save login credentials for auto-login
    */
   async saveCredentials(domain, email, password, userId = null) {
+    // Normalize domain - remove www. and protocol
+    const normalizedDomain = domain.replace(/^https?:\/\//, '').replace(/^www\./, '').toLowerCase();
+    console.log(`💾 Saving credentials for domain: ${normalizedDomain} (original: ${domain}), userId: ${userId}`);
+    
     const sessions = this.loadSessions();
-    const key = userId ? `${userId}_${domain}` : domain;
+    const key = userId ? `${userId}_${normalizedDomain}` : normalizedDomain;
     sessions[key] = { email, password, userId, savedAt: Date.now() };
     writeFileSync(this.sessionsPath, JSON.stringify(sessions, null, 2));
+    console.log(`   ✅ Saved to local file`);
     
     // Also save to database
     if (userId) {
-      await supabase.from('saved_sessions').upsert({
-        user_id: userId,
-        domain,
-        email,
-        password,
-        updated_at: new Date().toISOString()
-      }, { onConflict: 'user_id,domain' });
+      try {
+        const { data, error } = await supabase.from('saved_sessions').upsert({
+          user_id: userId,
+          domain: normalizedDomain,
+          email,
+          password,
+          updated_at: new Date().toISOString()
+        }, { onConflict: 'user_id,domain' });
+        
+        if (error) {
+          console.error(`   ⚠️ Failed to save to database: ${error.message}`);
+        } else {
+          console.log(`   ✅ Saved to database`);
+        }
+      } catch (dbError) {
+        console.error(`   ⚠️ Database save error: ${dbError.message}`);
+      }
+    } else {
+      console.log(`   ⚠️ No userId provided, only saved to local file`);
     }
   }
 
   /**
-   * Get saved credentials for domain
+   * Get saved credentials for domain (checks database first, then local file)
    */
-  getCredentials(domain, userId = null) {
+  async getCredentials(domain, userId = null) {
+    // Normalize domain - remove www. and protocol
+    const normalizedDomain = domain.replace(/^https?:\/\//, '').replace(/^www\./, '').toLowerCase();
+    console.log(`🔍 Looking for credentials for domain: ${normalizedDomain}, userId: ${userId}`);
+    
+    // First check database if userId is provided
+    if (userId) {
+      try {
+        // Try exact match first
+        let { data, error } = await supabase
+          .from('saved_sessions')
+          .select('domain, email, password')
+          .eq('user_id', userId)
+          .eq('domain', normalizedDomain)
+          .single();
+        
+        // If not found, try case-insensitive match
+        if (error) {
+          console.log(`   Exact match not found, trying case-insensitive match...`);
+          const { data: allCreds, error: allCredsError } = await supabase
+            .from('saved_sessions')
+            .select('domain, email, password')
+            .eq('user_id', userId);
+          
+          if (allCredsError) {
+            console.warn(`   Error fetching all credentials: ${allCredsError.message}`);
+          } else if (allCreds && allCreds.length > 0) {
+            console.log(`   Found ${allCreds.length} saved credentials for user`);
+            data = allCreds.find(cred => cred.domain.toLowerCase() === normalizedDomain);
+            if (data) {
+              console.log(`   ✅ Found matching credential (case-insensitive match)`);
+              error = null;
+            } else {
+              console.log(`   ❌ No matching credential found. Available domains: ${allCreds.map(c => c.domain).join(', ')}`);
+            }
+          } else {
+            console.log(`   No credentials saved for this user`);
+          }
+        }
+        
+        if (!error && data) {
+          console.log(`   ✅ Found credentials for ${normalizedDomain} (email: ${data.email})`);
+          return {
+            email: data.email,
+            password: data.password,
+            userId: userId
+          };
+        } else {
+          console.log(`   ❌ No credentials found in database for ${normalizedDomain}`);
+        }
+      } catch (error) {
+        console.warn('   ⚠️ Failed to get credentials from database:', error.message);
+      }
+    } else {
+      console.log(`   ⚠️ No userId provided, skipping database lookup`);
+    }
+    
+    // Fallback to local file
     const sessions = this.loadSessions();
-    const key = userId ? `${userId}_${domain}` : domain;
-    return sessions[key] || null;
+    const key = userId ? `${userId}_${normalizedDomain}` : normalizedDomain;
+    const localCreds = sessions[key];
+    if (localCreds) {
+      console.log(`   ✅ Found credentials in local file for ${normalizedDomain}`);
+      return localCreds;
+    } else {
+      console.log(`   ❌ No credentials found in local file either`);
+      return null;
+    }
   }
 
   /**
@@ -116,32 +197,225 @@ class SessionManager {
     const { email, password } = credentials;
     
     try {
-      // Wait for login form
-      await page.waitForSelector('input[type="email"], input[type="text"], input[name*="email"], input[id*="email"]', { timeout: 5000 });
+      console.log(`🔐 Attempting auto-login for ${domain} with email: ${email}`);
       
-      // Fill email
-      const emailInput = await page.locator('input[type="email"], input[type="text"], input[name*="email"], input[id*="email"]').first();
-      await emailInput.fill(email);
-      await page.waitForTimeout(500);
+      // Wait for page to be fully ready
+      await page.waitForLoadState('domcontentloaded');
+      await page.waitForTimeout(2000); // Give more time for dynamic content
+      
+      // Check if we're already logged in
+      const currentUrl = page.url();
+      const pageText = await page.textContent('body').catch(() => '');
+      if (!currentUrl.toLowerCase().includes('login') && 
+          !currentUrl.toLowerCase().includes('signin') &&
+          !pageText.toLowerCase().includes('sign in') &&
+          !pageText.toLowerCase().includes('log in')) {
+        console.log('✅ Already logged in or not on login page');
+        return true;
+      }
+      
+      // Wait for form to be visible and interactive
+      await page.waitForTimeout(1000);
+      
+      // Try multiple selectors for email/username field - more comprehensive
+      const emailSelectors = [
+        'input[type="email"]',
+        'input[type="text"][name*="email" i]',
+        'input[type="text"][id*="email" i]',
+        'input[type="text"][placeholder*="email" i]',
+        'input[name*="email" i]',
+        'input[id*="email" i]',
+        'input[name*="user" i]',
+        'input[id*="user" i]',
+        'input[name*="login" i]',
+        'input[id*="login" i]',
+        'input[autocomplete="username"]',
+        'input[autocomplete="email"]',
+        // Try to find first text input that's not password
+        'form input[type="text"]:first-of-type',
+        'input[type="text"]:not([type="password"]):first-of-type'
+      ];
+      
+      let emailInput = null;
+      let emailSelector = null;
+      
+      for (const selector of emailSelectors) {
+        try {
+          // Wait for selector with longer timeout
+          await page.waitForSelector(selector, { timeout: 3000, state: 'visible' });
+          const input = page.locator(selector).first();
+          
+          // Check if it's actually visible and enabled
+          const isVisible = await input.isVisible().catch(() => false);
+          const isEnabled = await input.isEnabled().catch(() => false);
+          
+          if (isVisible && isEnabled) {
+            emailInput = input;
+            emailSelector = selector;
+            console.log(`✅ Found email input with selector: ${selector}`);
+            break;
+          }
+        } catch (e) {
+          continue;
+        }
+      }
+      
+      if (!emailInput) {
+        console.error('❌ Could not find email/username input field');
+        // Try to get page HTML for debugging
+        const html = await page.content().catch(() => '');
+        console.log('Page HTML snippet (first 1000 chars):', html.substring(0, 1000));
+        throw new Error('Could not find email/username input field');
+      }
+      
+      // Clear any existing value and fill email
+      try {
+        await emailInput.click({ timeout: 5000 });
+        await emailInput.clear({ timeout: 2000 });
+        await emailInput.fill(email, { timeout: 5000 });
+        await page.waitForTimeout(500);
+        console.log('✅ Email filled');
+      } catch (fillError) {
+        console.error('Error filling email:', fillError.message);
+        throw new Error(`Failed to fill email: ${fillError.message}`);
+      }
+      
+      // Find password field - wait longer and check multiple ways
+      let passwordInput = null;
+      try {
+        // Wait for password field to appear
+        await page.waitForSelector('input[type="password"]', { timeout: 5000, state: 'visible' });
+        passwordInput = page.locator('input[type="password"]').first();
+        
+        const isVisible = await passwordInput.isVisible({ timeout: 2000 }).catch(() => false);
+        const isEnabled = await passwordInput.isEnabled({ timeout: 2000 }).catch(() => false);
+        
+        if (!isVisible || !isEnabled) {
+          throw new Error('Password field not visible or enabled');
+        }
+      } catch (e) {
+        console.error('❌ Could not find password input field:', e.message);
+        throw new Error('Could not find password input field');
+      }
       
       // Fill password
-      const passwordInput = await page.locator('input[type="password"]').first();
-      await passwordInput.fill(password);
-      await page.waitForTimeout(500);
+      try {
+        await passwordInput.click({ timeout: 5000 });
+        await passwordInput.clear({ timeout: 2000 });
+        await passwordInput.fill(password, { timeout: 5000 });
+        await page.waitForTimeout(500);
+        console.log('✅ Password filled');
+      } catch (fillError) {
+        console.error('Error filling password:', fillError.message);
+        throw new Error(`Failed to fill password: ${fillError.message}`);
+      }
       
-      // Click login button
-      const loginButton = await page.locator('button[type="submit"], button:has-text("Login"), button:has-text("Sign in"), input[type="submit"]').first();
-      await loginButton.click();
+      // Try multiple selectors for login button - expanded list
+      const loginButtonSelectors = [
+        'button[type="submit"]',
+        'input[type="submit"]',
+        'button:has-text("Login")',
+        'button:has-text("Sign in")',
+        'button:has-text("Log in")',
+        'button:has-text("Sign In")',
+        'button:has-text("Log In")',
+        'button:has-text("login")',
+        'button:has-text("sign in")',
+        '[role="button"]:has-text("Login")',
+        '[role="button"]:has-text("Sign in")',
+        'form button[type="submit"]',
+        'form input[type="submit"]',
+        'button.submit',
+        'input.submit',
+        'button.login',
+        'button.signin',
+        // Try finding submit button in the same form as the inputs
+        `${emailSelector} ~ button[type="submit"]`,
+        `input[type="password"] ~ button[type="submit"]`,
+        'form button:not([type="button"])',
+        'form input:not([type="text"]):not([type="password"]):not([type="hidden"])'
+      ];
       
-      // Wait for navigation
-      await page.waitForLoadState('networkidle', { timeout: 10000 });
+      let loginButton = null;
+      for (const selector of loginButtonSelectors) {
+        try {
+          const button = page.locator(selector).first();
+          const isVisible = await button.isVisible({ timeout: 2000 }).catch(() => false);
+          const isEnabled = await button.isEnabled({ timeout: 2000 }).catch(() => false);
+          
+          if (isVisible && isEnabled) {
+            loginButton = button;
+            console.log(`✅ Found login button with selector: ${selector}`);
+            break;
+          }
+        } catch (e) {
+          continue;
+        }
+      }
       
-      // Save session after successful login
-      await this.saveBrowserSession(page, domain, credentials.userId);
+      if (!loginButton) {
+        // Try pressing Enter as fallback
+        console.log('⚠️ Login button not found, trying Enter key on password field');
+        await passwordInput.press('Enter');
+        await page.waitForTimeout(1000);
+      } else {
+        try {
+          await loginButton.click({ timeout: 5000 });
+          console.log('✅ Login button clicked');
+          await page.waitForTimeout(1000);
+        } catch (clickError) {
+          console.warn('Click failed, trying Enter key:', clickError.message);
+          await passwordInput.press('Enter');
+          await page.waitForTimeout(1000);
+        }
+      }
       
-      return true;
+      // Wait for navigation or form submission - give more time
+      await page.waitForTimeout(3000);
+      
+      // Wait for either navigation or check if we're still on login page
+      try {
+        await page.waitForLoadState('networkidle', { timeout: 15000 });
+      } catch (e) {
+        // If networkidle times out, that's okay - check URL instead
+        console.log('Network idle timeout, checking URL...');
+      }
+      
+      // Check if login was successful
+      const newUrl = page.url();
+      const newPageText = await page.textContent('body').catch(() => '');
+      const pageTitle = await page.title().catch(() => '');
+      
+      // Check for success indicators
+      const isStillOnLoginPage = 
+        newUrl.toLowerCase().includes('login') || 
+        newUrl.toLowerCase().includes('signin') ||
+        newPageText.toLowerCase().includes('invalid') ||
+        newPageText.toLowerCase().includes('incorrect') ||
+        newPageText.toLowerCase().includes('wrong password') ||
+        newPageText.toLowerCase().includes('authentication failed') ||
+        pageTitle.toLowerCase().includes('login') ||
+        pageTitle.toLowerCase().includes('sign in');
+      
+      if (!isStillOnLoginPage) {
+        console.log('✅ Auto-login appears successful - URL changed or no login indicators found');
+        console.log(`   New URL: ${newUrl}`);
+        // Save session after successful login
+        try {
+          await this.saveBrowserSession(page, domain, credentials.userId);
+        } catch (sessionError) {
+          console.warn('Failed to save browser session:', sessionError.message);
+        }
+        return true;
+      }
+      
+      console.warn('⚠️ Auto-login may have failed - still on login page or error detected');
+      console.log(`   Current URL: ${newUrl}`);
+      console.log(`   Page title: ${pageTitle}`);
+      return false;
     } catch (error) {
-      console.error('Auto-login failed:', error.message);
+      console.error('❌ Auto-login failed:', error.message);
+      console.error('   Stack:', error.stack);
       return false;
     }
   }

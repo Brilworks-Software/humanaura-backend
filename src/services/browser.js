@@ -17,7 +17,7 @@ import SessionManager from './session-manager.js';
  * Manages Chrome browser instance and page interactions
  */
 class BrowserController {
-  constructor() {
+  constructor(userId = null) {
     this.browser = null;
     this.page = null; // Primary page
     this.pages = new Map(); // Multiple pages/tabs: Map<tabId, page>
@@ -34,6 +34,7 @@ class BrowserController {
     this.visionAutomation = null;
     this.visualScanner = null;
     this.sessionManager = new SessionManager();
+    this.userId = userId; // Store userId for credential lookup
   }
 
   /**
@@ -208,10 +209,11 @@ class BrowserController {
     }
     
     // Use Playwright's managed Chromium (works in both production and development)
-    // Allow headless mode to be controlled via environment variable, default to false for visibility
+    // In production, must use headless mode (no display available)
+    // Screenshots still work in headless mode
     const headless = process.env.HEADLESS === 'true' || process.env.NODE_ENV === 'production';
     
-    console.log('🚀 Launching browser with Playwright managed Chromium...');
+    console.log(`🚀 Launching browser with Playwright managed Chromium (${headless ? 'headless' : 'headed'} mode)...`);
     
     const launchOptions = {
       headless: headless,
@@ -220,7 +222,8 @@ class BrowserController {
         '--start-maximized',
         '--disable-blink-features=AutomationControlled',
         '--disable-dev-shm-usage',
-        '--no-sandbox',
+        '--no-sandbox', // Required for production environments like Render
+        '--disable-setuid-sandbox', // Additional sandbox flag for production
         '--disable-web-security',
         '--disable-features=IsolateOrigins,site-per-process',
         '--disable-site-isolation-trials',
@@ -229,13 +232,22 @@ class BrowserController {
         '--exclude-switches=enable-automation',
         '--disable-infobars',
         '--window-size=1920,1080',
-        '--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        '--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        // Additional flags for headless mode in production
+        ...(headless ? [
+          '--disable-gpu',
+          '--disable-software-rasterizer',
+          '--disable-extensions',
+          '--single-process' // May help in some production environments
+        ] : [])
       ],
     };
     
     // Launch browser using Playwright's managed Chromium
     try {
+      console.log('Attempting to launch browser...');
       this.browser = await chromium.launch(launchOptions);
+      console.log('Browser instance created successfully');
       
       this.context = await this.browser.newContext({
         viewport: { width: 1920, height: 1080 },
@@ -259,7 +271,8 @@ class BrowserController {
       console.log(`✓ Launched browser instance (${headless ? 'headless' : 'headed'})`);
     } catch (launchError) {
       // If launch fails, try with a unique profile directory as fallback
-      console.log('⚠️ Standard launch failed, trying with unique profile...');
+      console.error('⚠️ Standard launch failed:', launchError.message);
+      console.log('Trying with unique profile directory as fallback...');
       const os = await import('os');
       const path = await import('path');
       const fs = await import('fs');
@@ -281,18 +294,34 @@ class BrowserController {
           '--disable-blink-features=AutomationControlled',
           '--disable-dev-shm-usage',
           '--no-sandbox',
+          '--disable-setuid-sandbox',
+          '--disable-gpu',
+          '--disable-software-rasterizer',
+          '--window-size=1920,1080',
+          ...(headless ? ['--single-process'] : [])
         ],
         viewport: { width: 1920, height: 1080 },
-        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         colorScheme: 'light',
       };
       
-      this.context = await chromium.launchPersistentContext(userDataDir, persistentOptions);
-      
-      // Get browser instance from context
-      this.browser = this.context.browser();
-      console.log('✓ Launched browser with unique profile directory');
+      try {
+        this.context = await chromium.launchPersistentContext(userDataDir, persistentOptions);
+        
+        // Get browser instance from context
+        this.browser = this.context.browser();
+        console.log('✓ Launched browser with unique profile directory');
+      } catch (fallbackError) {
+        console.error('❌ Fallback launch also failed:', fallbackError.message);
+        throw new Error(`Failed to launch browser: ${launchError.message}. Fallback also failed: ${fallbackError.message}`);
+      }
     }
+    
+    // Create page after browser is launched
+    if (!this.context) {
+      throw new Error('Browser context not created');
+    }
+    
     this.page = await this.context.newPage();
     this.pages.set('main', this.page);
     this.activeTabId = 'main';
@@ -850,7 +879,29 @@ class BrowserController {
    */
   async captureScreenshot() {
     if (!this.page) throw new Error('Browser not launched');
-    return await this.page.screenshot({ type: 'png', fullPage: false });
+    
+    try {
+      // Ensure page is ready before taking screenshot
+      await this.page.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
+      
+      // Take screenshot with better options for headless mode
+      const screenshot = await this.page.screenshot({ 
+        type: 'png', 
+        fullPage: false,
+        timeout: 10000 // Increase timeout for production
+      });
+      
+      return screenshot;
+    } catch (error) {
+      console.error('Screenshot capture error:', error.message);
+      // Try to take a screenshot even if page isn't fully loaded
+      try {
+        return await this.page.screenshot({ type: 'png', fullPage: false, timeout: 5000 });
+      } catch (retryError) {
+        console.error('Screenshot retry failed:', retryError.message);
+        throw new Error(`Failed to capture screenshot: ${error.message}`);
+      }
+    }
   }
 
   /**
@@ -888,6 +939,27 @@ class BrowserController {
           // Ensure all resources including CSS are loaded
           await this.waitForPageReady();
           
+          // Check for saved credentials and attempt auto-login
+          try {
+            const urlObj = new URL(normalizedUrl);
+            const domain = urlObj.hostname.replace(/^www\./, '').toLowerCase(); // Remove www. prefix and normalize
+            const creds = await this.sessionManager.getCredentials(domain, this.userId);
+            
+            if (creds) {
+              console.log(`🔐 Found saved credentials for ${domain}, attempting auto-login...`);
+              const loginSuccess = await this.sessionManager.autoLogin(this.page, domain, creds);
+              if (loginSuccess) {
+                await this.waitForPageReady();
+                console.log(`✅ Auto-login successful for ${domain}`);
+              } else {
+                console.log(`⚠️ Auto-login failed for ${domain}, continuing normally`);
+              }
+            }
+          } catch (error) {
+            // Silently fail - credentials check shouldn't break navigation
+            console.debug('Credential check failed:', error.message);
+          }
+          
           // Scan page and highlight interactive elements
           if (this.visualScanner) {
             try {
@@ -907,8 +979,8 @@ class BrowserController {
           return `Saved credentials for ${data.domain}`;
 
         case 'auto_login':
-          const domain = new URL(this.page.url()).hostname;
-          const creds = this.sessionManager.getCredentials(domain);
+          const domain = new URL(this.page.url()).hostname.replace('www.', '');
+          const creds = await this.sessionManager.getCredentials(domain, this.userId);
           if (creds) {
             const success = await this.sessionManager.autoLogin(this.page, domain, creds);
             return success ? `Auto-login successful for ${domain}` : `Auto-login failed for ${domain}`;

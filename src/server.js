@@ -21,9 +21,22 @@ const app = express();
 const server = createServer(app);
 const wss = new WebSocketServer({ server });
 
-app.use(cors());
+// Configure multer for file uploads - define uploadsDir first
+const uploadsDir = join(process.cwd(), 'uploads');
+if (!existsSync(uploadsDir)) {
+  mkdir(uploadsDir, { recursive: true }).catch(() => {});
+}
+
+// CORS configuration - allow all origins for development and production
+app.use(cors({
+  origin: '*', // Allow all origins (you can restrict this in production if needed)
+  methods: ['GET', 'POST', 'DELETE', 'PUT', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+  credentials: false
+}));
 app.use(express.json());
 app.use(express.static('public')); // Serve static files for screenshots
+app.use('/uploads', express.static(uploadsDir)); // Serve uploaded videos from uploads directory
 
 // Auth routes
 app.use('/api/auth', authRoutes);
@@ -32,12 +45,6 @@ app.use('/api/auth', authRoutes);
 const videoAnalyzer = new VideoAnalyzer();
 const taskRecorder = new TaskRecorder();
 const sessionManager = new SessionManager();
-
-// Configure multer for file uploads
-const uploadsDir = join(process.cwd(), 'uploads');
-if (!existsSync(uploadsDir)) {
-  mkdir(uploadsDir, { recursive: true }).catch(() => {});
-}
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
@@ -209,7 +216,7 @@ app.post('/api/agent/start', async (req, res) => {
   });
   
   try {
-    // Create agent instance
+    // Create agent instance with userId for credential lookup
     const agent = new BrowserAgent((message) => {
       // Callback for real-time updates
       broadcast({
@@ -218,7 +225,7 @@ app.post('/api/agent/start', async (req, res) => {
         ...message,
         timestamp: new Date().toISOString(),
       });
-    }, useVision);
+    }, useVision, userId);
     
     // Store agent
     activeAgents.set(id, agent);
@@ -338,23 +345,42 @@ app.get('/api/browser/screenshot/:sessionId', async (req, res) => {
   }
   
   try {
-    if (!agent.browser || !agent.browser.page) {
-      return res.status(404).set('Content-Type', 'application/json').send(JSON.stringify({ error: 'Browser not available for this session' }));
+    if (!agent.browser) {
+      return res.status(404).set('Content-Type', 'application/json').send(JSON.stringify({ error: 'Browser controller not initialized' }));
+    }
+    
+    if (!agent.browser.page) {
+      return res.status(404).set('Content-Type', 'application/json').send(JSON.stringify({ error: 'Browser page not available. Browser may still be launching...' }));
+    }
+    
+    // Check if page is closed
+    if (agent.browser.page.isClosed()) {
+      return res.status(404).set('Content-Type', 'application/json').send(JSON.stringify({ error: 'Browser page is closed' }));
     }
     
     const screenshot = await agent.browser.captureScreenshot();
     
-    // Return image directly as PNG
+    if (!screenshot || screenshot.length === 0) {
+      return res.status(500).set('Content-Type', 'application/json').send(JSON.stringify({ error: 'Screenshot is empty' }));
+    }
+    
+    // Return image directly as PNG with CORS headers
     res.set({
       'Content-Type': 'image/png',
       'Cache-Control': 'no-cache, no-store, must-revalidate',
       'Pragma': 'no-cache',
-      'Expires': '0'
+      'Expires': '0',
+      'Access-Control-Allow-Origin': '*', // Allow CORS for images
+      'Access-Control-Allow-Methods': 'GET',
+      'Access-Control-Allow-Headers': 'Content-Type'
     });
     res.send(screenshot);
   } catch (error) {
-    console.error('Screenshot error:', error);
-    res.status(500).set('Content-Type', 'application/json').send(JSON.stringify({ error: error.message }));
+    console.error('Screenshot endpoint error:', error);
+    res.status(500).set('Content-Type', 'application/json').send(JSON.stringify({ 
+      error: error.message || 'Failed to capture screenshot',
+      details: process.env.NODE_ENV === 'development' ? error.stack : undefined
+    }));
   }
 });
 
@@ -408,29 +434,50 @@ app.post('/api/video/upload', upload.single('video'), async (req, res) => {
   const fileName = `${Date.now()}-${req.file.originalname}`;
 
   try {
-    // Upload to Supabase Storage
-    const fileBuffer = await readFile(videoPath);
-    const { data: uploadData, error: uploadError } = await supabase.storage
-      .from('videos')
-      .upload(fileName, fileBuffer, {
-        contentType: req.file.mimetype,
-        upsert: false
-      });
+    let storageUrl = null;
+    let storagePath = fileName;
+    
+    // Try to upload to Supabase Storage (optional - will fallback to local if bucket doesn't exist)
+    try {
+      const fileBuffer = await readFile(videoPath);
+      const { data: uploadData, error: uploadError } = await supabase.storage
+        .from('videos')
+        .upload(fileName, fileBuffer, {
+          contentType: req.file.mimetype,
+          upsert: false
+        });
 
-    if (uploadError) throw uploadError;
+      if (!uploadError && uploadData) {
+        // Get public URL if upload succeeded
+        const { data: { publicUrl } } = supabase.storage
+          .from('videos')
+          .getPublicUrl(fileName);
+        storageUrl = publicUrl;
+        console.log('✅ Video uploaded to Supabase Storage');
+      } else {
+        console.warn('⚠️ Supabase Storage upload failed (bucket may not exist), using local storage:', uploadError?.message);
+        // Use local file path as fallback - construct URL relative to server
+        // req.file.filename is the name multer saved the file as
+        const baseUrl = process.env.API_URL || `http://localhost:${process.env.PORT || 3001}`;
+        storageUrl = `${baseUrl}/uploads/${req.file.filename}`;
+        storagePath = req.file.filename; // Store just the filename for local access
+      }
+    } catch (storageError) {
+      console.warn('⚠️ Supabase Storage not available, using local storage:', storageError.message);
+      // Use local file path as fallback - construct URL relative to server
+      // req.file.filename is the name multer saved the file as
+      const baseUrl = process.env.API_URL || `http://localhost:${process.env.PORT || 3001}`;
+      storageUrl = `${baseUrl}/uploads/${req.file.filename}`;
+      storagePath = req.file.filename; // Store just the filename for local access
+    }
 
-    // Get public URL
-    const { data: { publicUrl } } = supabase.storage
-      .from('videos')
-      .getPublicUrl(fileName);
-
-    // Save video metadata to database
+    // Save video metadata to database (always save, even if storage upload failed)
     const { data: videoRecord, error: dbError } = await supabase
       .from('task_videos')
       .insert([{
         filename: req.file.originalname,
-        storage_path: fileName,
-        url: publicUrl,
+        storage_path: storagePath,
+        url: storageUrl || videoPath, // Use local path if no storage URL
         description,
         status: 'processing'
       }])
@@ -486,8 +533,11 @@ app.post('/api/video/upload', upload.single('video'), async (req, res) => {
           timestamp: new Date().toISOString(),
         });
         
-        // Clean up local file
-        await unlink(videoPath).catch(() => {});
+        // Clean up local file only if it was uploaded to Supabase Storage
+        // If using local storage, keep the file
+        if (storageUrl && storageUrl.startsWith('http')) {
+          await unlink(videoPath).catch(() => {});
+        }
       })
       .catch(async (error) => {
         // Update video status to failed
@@ -503,7 +553,10 @@ app.post('/api/video/upload', upload.single('video'), async (req, res) => {
           timestamp: new Date().toISOString(),
         });
         
-        await unlink(videoPath).catch(() => {});
+        // Don't delete local file if we're using local storage
+        if (storageUrl && storageUrl.startsWith('http')) {
+          await unlink(videoPath).catch(() => {});
+        }
       });
 
     res.json({
@@ -514,9 +567,12 @@ app.post('/api/video/upload', upload.single('video'), async (req, res) => {
       filename: req.file.originalname,
     });
   } catch (error) {
-    await unlink(videoPath).catch(() => {});
+    // Only delete file on error if it's a critical error (not just storage upload failure)
+    // The file might be needed for local processing
+    console.error('Video upload error:', error);
     res.status(500).json({
-      error: error.message,
+      error: error.message || 'Failed to upload video',
+      details: process.env.NODE_ENV === 'development' ? error.stack : undefined
     });
   }
 });
@@ -562,7 +618,7 @@ app.get('/api/tasks/:taskId', async (req, res) => {
  */
 app.post('/api/tasks/:taskId/execute', async (req, res) => {
   const { taskId } = req.params;
-  const { sessionId } = req.body;
+  const { sessionId, userId } = req.body;
   
   try {
     const task = await taskRecorder.loadTask(taskId);
@@ -579,7 +635,7 @@ app.post('/api/tasks/:taskId/execute', async (req, res) => {
       timestamp: new Date().toISOString(),
     });
     
-    // Create agent instance
+    // Create agent instance with userId for credential lookup
     const agent = new BrowserAgent((message) => {
       broadcast({
         type: 'agent_update',
@@ -587,7 +643,7 @@ app.post('/api/tasks/:taskId/execute', async (req, res) => {
         ...message,
         timestamp: new Date().toISOString(),
       });
-    }, false);
+    }, false, userId);
     
     // Store agent
     activeAgents.set(id, agent);

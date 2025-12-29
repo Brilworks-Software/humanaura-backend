@@ -10,9 +10,9 @@ import AILearningSystem from '../services/ai-learning.js';
  * Supports real-time updates via callback
  */
 class BrowserAgent {
-  constructor(updateCallback = null, useVision = false) {
+  constructor(updateCallback = null, useVision = false, userId = null) {
     this.gemini = new GeminiClient();
-    this.browser = new BrowserController();
+    this.browser = new BrowserController(userId);
     this.desktop = new DesktopController();
     this.researchSynthesizer = new ResearchSynthesizer();
     this.aiLearning = new AILearningSystem();
@@ -28,6 +28,7 @@ class BrowserAgent {
     this.useVision = useVision; // Vision as fallback only (DOM is default)
     this.extractedContent = null; // Store extracted content for later use
     this.scrapedData = null; // Store scraped data for display
+    this.userId = userId; // Store userId for credential lookup
   }
 
   /**
