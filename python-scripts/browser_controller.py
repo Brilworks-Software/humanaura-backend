@@ -194,6 +194,53 @@ class BrowserController:
         except TimeoutException:
             return {'success': False, 'found': False, 'error': 'Timeout'}
     
+    def get_dom_structure(self):
+        """
+        Get simplified DOM structure for AI analysis.
+        Extracts interactive elements with their selectors and attributes.
+        """
+        script = """
+        function getSimplifiedDOM() {
+            const interactive = document.querySelectorAll('a, button, input, select, textarea, [role="button"], [role="link"]');
+            let output = [];
+            
+            interactive.forEach(el => {
+                if (!el.offsetParent) return; // Skip hidden elements
+                
+                let info = [];
+                let tagName = el.tagName.toLowerCase();
+                let type = el.type || '';
+                let id = el.id ? `#${el.id}` : '';
+                let name = el.name ? `[name="${el.name}"]` : '';
+                let role = el.getAttribute('role');
+                let placeholder = el.placeholder ? `[placeholder="${el.placeholder}"]` : '';
+                let text = (el.innerText || el.value || '').substring(0, 50).replace(/\\s+/g, ' ').trim();
+                let href = el.href ? `(href: ${el.href})` : '';
+                
+                // Build robust selector
+                let selector = '';
+                if (el.id) selector = `#${el.id}`;
+                else if (el.name) selector = `${tagName}[name="${el.name}"]`;
+                else if (el.className) selector = `${tagName}.${el.className.split(' ').join('.')}`;
+                else selector = tagName;
+                
+                info.push(`${tagName}${id}${name}${placeholder}`);
+                if (text) info.push(`"${text}"`);
+                if (role) info.push(`role=${role}`);
+                if (href && !href.includes('javascript:')) info.push(href);
+                
+                output.push(`${info.join(' ')}  -->  ${selector}`);
+            });
+            
+            return output.join('\\n');
+        }
+        return getSimplifiedDOM();
+        """
+        try:
+            return self.driver.execute_script(script)
+        except Exception as e:
+            return f"Error extracting DOM: {str(e)}"
+
     def close(self):
         """Close browser"""
         if self.driver:

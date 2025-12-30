@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """
 Main Browser Agent
-Orchestrates browser automation and decision making
+Orchestrates browser automation and decision making using Gemini AI
 """
 import sys
 import json
 import time
 from browser_controller import BrowserController
+from gemini_client import GeminiClient
 
 
 class BrowserAgent:
     """
-    Main agent that controls browser and executes tasks
+    Main agent that controls browser and executes tasks using AI
     """
     
     def __init__(self, user_id, goal, options=None):
@@ -19,16 +20,19 @@ class BrowserAgent:
         self.goal = goal
         self.options = options or {}
         self.browser = None
+        self.gemini = GeminiClient()
         self.action_history = []
         self.status = 'initialized'
+        self.max_steps = 30
         
     def send_update(self, event_type, data=None):
         """Send update to Node.js via stdout"""
         update = {
             'type': event_type,
-            'data': data or {},
             'timestamp': time.time()
         }
+        if data:
+            update.update(data)
         print(json.dumps(update), flush=True)
     
     def run(self):
@@ -49,20 +53,76 @@ class BrowserAgent:
                 'message': 'Browser started successfully'
             })
             
-            # Execute goal
+            # Start AI loop
             self.status = 'running'
-            result = self.execute_goal()
             
+            # Initial navigation if needed
+            if 'http' not in self.browser.get_current_url():
+                 self.browser.goto('https://www.google.com')
+            
+            step = 0
+            final_result = None
+            
+            while step < self.max_steps:
+                step += 1
+                
+                # 1. Gather State
+                current_url = self.browser.get_current_url()
+                
+                # Send screenshot update for live view
+                try:
+                    screen_data = self.browser.screenshot()
+                    if screen_data.get('success') and screen_data.get('base64'):
+                        self.send_update('browser_screenshot', {'screenshot': screen_data['base64']})
+                except Exception as e:
+                    print(f"⚠️ Screenshot failed: {e}", file=sys.stderr)
+
+                page_text = self.browser.get_text()
+                dom_structure = self.browser.get_dom_structure()
+                
+                context = {
+                    'goal': self.goal,
+                    'url': current_url,
+                    'page_text': page_text,
+                    'dom_structure': dom_structure,
+                    'action_history': self.action_history
+                }
+                
+                # 2. Decide (AI)
+                self.send_update('thinking', {'message': 'Analyzing page...'})
+                decision = self.gemini.decide_next_action(context)
+                
+                thought = decision.get('thought')
+                action = decision.get('action')
+                
+                self.send_update('thought', {'thought': thought})
+                
+                # 3. Act
+                if action['type'] == 'finish':
+                    final_result = action.get('data', {}).get('message', 'Task completed')
+                    break
+                    
+                result = self.execute_action(action)
+                
+                # 4. Update History
+                self.action_history.append({
+                    'action': action,
+                    'result': result,
+                    'thought': thought
+                })
+                
+                time.sleep(1) # Brief pause
+                
             # Complete
             self.status = 'completed'
             self.send_update('task_completed', {
-                'message': 'Task completed successfully',
-                'result': result
+                'message': 'Task completed',
+                'result': final_result
             })
             
             return {
                 'success': True,
-                'result': result
+                'result': final_result
             }
             
         except Exception as e:
@@ -72,223 +132,82 @@ class BrowserAgent:
                 'message': error_msg,
                 'error': error_msg
             })
-            
             return {
                 'success': False,
                 'error': error_msg
             }
             
         finally:
-            # Cleanup
             if self.browser:
-                time.sleep(2)  # Brief pause to see final state
+                time.sleep(2)
                 self.browser.close()
-    
-    def execute_goal(self):
-        """
-        Execute the user's goal
-        For now, this is a simple implementation
-        Later, this will integrate with Gemini for decision making
-        """
-        goal_lower = self.goal.lower()
-        
-        # Check for login/auto-login requests
-        if 'login' in goal_lower or 'sign in' in goal_lower:
-            return self.execute_login_task()
-        # Simple goal parsing (will be replaced with AI)
-        elif 'google' in goal_lower or 'search' in goal_lower:
-            return self.execute_search_task()
-        elif 'navigate' in goal_lower or 'go to' in goal_lower or 'open' in goal_lower:
-            return self.execute_navigation_task()
-        else:
-            # Default: try to parse as navigation
-            return self.execute_navigation_task()
-    
-    def execute_login_task(self):
-        """Execute login task using saved credentials"""
-        from session_manager import SessionManager
-        
-        # Extract domain from goal
-        words = self.goal.split()
-        domain = None
-        
-        for word in words:
-            if '.' in word or 'http' in word:
-                domain = word.replace('https://', '').replace('http://', '').replace('www.', '')
-                break
-        
-        if not domain:
-            # Try to extract from common patterns
-            if 'gmail' in self.goal.lower() or 'google' in self.goal.lower():
-                domain = 'google.com'
-            else:
-                return {
-                    'success': False,
-                    'error': 'Could not determine domain to login to'
-                }
-        
-        self.send_update('action_executing', {
-            'action': 'auto_login',
-            'domain': domain
-        })
-        
-        # Navigate to domain first
-        url = f'https://{domain}' if not domain.startswith('http') else domain
-        self.browser.goto(url)
-        time.sleep(2)
-        
-        # Attempt auto-login
-        session_manager = SessionManager(user_id=self.user_id)
-        result = session_manager.auto_login(self.browser, domain)
-        
-        self.send_update('action_complete', {
-            'action': 'auto_login',
-            'result': result
-        })
-        
-        if result.get('success'):
-            # Wait for login to complete
-            time.sleep(3)
-            
-            return {
-                'success': True,
-                'message': result.get('message'),
-                'url': self.browser.get_current_url(),
-                'logged_in': True
-            }
-        else:
-            return {
-                'success': False,
-                'error': result.get('error'),
-                'url': self.browser.get_current_url()
-            }
-    
-    
-    def execute_navigation_task(self):
-        """Execute simple navigation task"""
-        # Extract URL from goal
-        words = self.goal.split()
-        url = None
-        
-        for word in words:
-            if '.' in word or 'http' in word:
-                url = word
-                break
-        
-        if not url:
-            url = 'https://www.google.com'
-        
-        self.send_update('action_executing', {
-            'action': 'goto',
-            'url': url
-        })
-        
-        result = self.browser.goto(url)
-        
-        self.send_update('action_complete', {
-            'action': 'goto',
-            'result': result
-        })
-        
-        # Get page text
-        page_text = self.browser.get_text()
-        
-        return {
-            'url': result['url'],
-            'title': result['title'],
-            'page_text': page_text[:500]  # First 500 chars
-        }
-    
-    def execute_search_task(self):
-        """Execute search task"""
-        # Navigate to Google
-        self.send_update('action_executing', {
-            'action': 'goto',
-            'url': 'https://www.google.com'
-        })
-        
-        self.browser.goto('https://www.google.com')
-        time.sleep(1)
-        
-        # Extract search query from goal
-        query = self.goal.replace('search for', '').replace('google', '').strip()
-        if not query:
-            query = 'AI news'
-        
-        # Fill search box
-        self.send_update('action_executing', {
-            'action': 'fill',
-            'selector': 'textarea[name="q"]',
-            'value': query
-        })
-        
-        self.browser.fill('textarea[name="q"]', query)
-        time.sleep(0.5)
-        
-        # Press Enter
-        self.send_update('action_executing', {
-            'action': 'submit',
-            'message': 'Submitting search'
-        })
-        
-        self.browser.execute_script("""
-            document.querySelector('textarea[name="q"]').form.submit();
-        """)
-        
-        time.sleep(2)
-        
-        # Get results
-        page_text = self.browser.get_text()
-        
-        self.send_update('action_complete', {
-            'action': 'search',
-            'query': query
-        })
-        
-        return {
-            'query': query,
-            'url': self.browser.get_current_url(),
-            'results': page_text[:1000]
-        }
-    
+
     def execute_action(self, action):
-        """
-        Execute a single browser action
-        This will be used when integrating with Gemini for decision making
-        """
+        """Execute a single browser action"""
         action_type = action.get('type')
         data = action.get('data', {})
+        result = None
         
         self.send_update('action_executing', {
             'action': action_type,
             'data': data
         })
         
-        result = None
-        
-        if action_type == 'goto':
-            result = self.browser.goto(data['url'])
-        elif action_type == 'click':
-            result = self.browser.click(data['selector'])
-        elif action_type == 'fill':
-            result = self.browser.fill(data['selector'], data['value'])
-        elif action_type == 'screenshot':
-            result = self.browser.screenshot(data.get('filename'))
-        elif action_type == 'get_text':
-            text = self.browser.get_text(data.get('selector'))
-            result = {'text': text}
-        else:
-            result = {'error': f'Unknown action type: {action_type}'}
-        
+        try:
+            if action_type == 'goto':
+                result = self.browser.goto(data.get('url'))
+                
+            elif action_type == 'click':
+                result = self.browser.click(data.get('selector'))
+                
+            elif action_type == 'fill':
+                result = self.browser.fill(data.get('selector'), data.get('value'))
+                
+            elif action_type == 'scrape':
+                # Generic extraction logic could go here
+                result = {'content': self.browser.get_text()[:5000]}
+                
+            elif action_type == 'research_and_synthesize':
+                query = data.get('query') or self.goal
+                # Perform google search
+                self.browser.goto('https://www.google.com')
+                self.browser.fill('textarea[name="q"]', query)
+                self.browser.driver.execute_script("document.querySelector('textarea[name=\"q\"]').form.submit()")
+                time.sleep(3)
+                
+                # Extract results
+                page_text = self.browser.get_text()
+                synthesized = self.gemini.synthesize_research([{
+                    'title': 'Search Results',
+                    'url': self.browser.get_current_url(),
+                    'content': page_text
+                }])
+                result = {'synthesis': synthesized}
+                
+                # Auto-finish if research done
+                self.send_update('research_complete', {'result': synthesized})
+                return result
+                
+            elif action_type == 'auto_login':
+                # Use legacy logic for robust login
+                from session_manager import SessionManager
+                session = SessionManager(self.user_id)
+                domain = data.get('domain') or self.browser.get_current_url()
+                result = session.auto_login(self.browser, domain)
+                
+            elif action_type == 'wait':
+                 time.sleep(int(data.get('ms', 2000)) / 1000)
+                 result = {'status': 'waited'}
+                 
+            else:
+                result = {'error': f'Unknown action: {action_type}'}
+                
+        except Exception as e:
+            result = {'success': False, 'error': str(e)}
+            
         self.send_update('action_complete', {
             'action': action_type,
             'result': result
-        })
-        
-        self.action_history.append({
-            'action': action,
-            'result': result,
-            'timestamp': time.time()
         })
         
         return result
@@ -309,19 +228,13 @@ def main(input_data):
 
 if __name__ == "__main__":
     try:
-        # Read input from command line argument
         input_data = json.loads(sys.argv[1]) if len(sys.argv) > 1 else {}
-        
-        # Run agent
         result = main(input_data)
-        
-        # Output final result
         print(json.dumps({
             'success': result.get('success', True),
             'result': result.get('result'),
             'error': result.get('error')
         }))
-        
     except Exception as e:
         print(json.dumps({
             'success': False,

@@ -1,5 +1,11 @@
 import PythonBridge from './python-bridge.js';
 import EventEmitter from 'events';
+import { spawn } from 'child_process';
+import { join, dirname } from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
 
 /**
  * Python Agent Orchestrator
@@ -65,26 +71,28 @@ class PythonAgentOrchestrator extends EventEmitter {
    */
   async executeWithStreaming(scriptName, data) {
     return new Promise((resolve, reject) => {
-      const { spawn } = require('child_process');
-      const { join } = require('path');
-      const { fileURLToPath } = require('url');
-      const { dirname } = require('path');
-
-      const __filename = fileURLToPath(import.meta.url);
-      const __dirname = dirname(__filename);
-      
       const scriptPath = join(__dirname, '../../python-scripts', `${scriptName}.py`);
       const inputJson = JSON.stringify(data);
 
       // Spawn Python process
-      const pythonProcess = spawn('python3', [scriptPath, inputJson], {
+      this.currentProcess = spawn('python3', [scriptPath, inputJson], {
         env: { ...process.env, PYTHONUNBUFFERED: '1' },
         cwd: join(__dirname, '../../python-scripts')
       });
+      
+      const pythonProcess = this.currentProcess;
 
       let stdout = '';
       let stderr = '';
       let finalResult = null;
+      
+      // ... (rest of logic handles pythonProcess events) ...
+      // But I need to preserve the event handlers logic, so I will replace the start and end of the method
+      // Wait, replacement needs to match EXACT lines.
+      
+      // I will just replace the start of executeWithStreaming to assignment
+      
+
 
       // Handle stdout (streaming updates + final result)
       pythonProcess.stdout.on('data', (data) => {
@@ -161,8 +169,18 @@ class PythonAgentOrchestrator extends EventEmitter {
    * Stop the current agent task
    */
   async stopTask() {
-    // TODO: Implement task cancellation
-    this.emit('task_stopped', {});
+    if (this.currentProcess) {
+      this.currentProcess.kill();
+      this.currentProcess = null;
+      this.emit('task_stopped', {});
+      return true;
+    }
+    return false;
+  }
+
+  // Alias for compatibility
+  async stop() {
+    return this.stopTask();
   }
 }
 

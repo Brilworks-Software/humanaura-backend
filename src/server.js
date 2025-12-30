@@ -156,35 +156,64 @@ wss.on('connection', (ws) => {
       // Handle Python agent task start request
       if (data.type === 'start_python_agent_task') {
         const { goal, userId, options } = data;
-        console.log('🎯 Goal:', goal);
+        const sessionId = `session-${Date.now()}`;
+        console.log(`🎯 Goal [${sessionId}]:`, goal);
     
+        // Send initial started event with sessionId so frontend can track it
+        ws.send(JSON.stringify({
+          type: 'agent_started',
+          sessionId: sessionId,
+          goal: goal
+        }));
+
         // Use Python agent orchestrator
         const orchestrator = new PythonAgentOrchestrator({ debug: true });
         
+        // Store in active agents so it can be stopped
+        activeAgents.set(sessionId, orchestrator);
+        
         // Forward agent updates to WebSocket
         orchestrator.on('agent_update', (update) => {
-          ws.send(JSON.stringify(update));
+          ws.send(JSON.stringify({
+            ...update,
+            sessionId: sessionId // Ensure sessionId is attached
+          }));
         });
         
         orchestrator.on('task_started', (data) => {
           ws.send(JSON.stringify({
             type: 'task_started',
+            sessionId: sessionId,
             data: data
           }));
         });
         
         orchestrator.on('task_completed', (data) => {
           ws.send(JSON.stringify({
-            type: 'task_completed',
+            type: 'task_completed', // This is redundant with agent_completed but useful for debug
+            sessionId: sessionId,
             data: data
           }));
+          // Clean up
+          activeAgents.delete(sessionId);
         });
         
         orchestrator.on('task_error', (data) => {
           ws.send(JSON.stringify({
             type: 'error',
+            sessionId: sessionId,
             data: data
           }));
+          // Clean up
+          activeAgents.delete(sessionId);
+        });
+
+        orchestrator.on('task_stopped', () => {
+             ws.send(JSON.stringify({
+                type: 'agent_stopped',
+                sessionId: sessionId
+             }));
+             activeAgents.delete(sessionId);
         });
         
         try {
@@ -199,14 +228,16 @@ wss.on('connection', (ws) => {
           });
           
           ws.send(JSON.stringify({
-            type: 'completed',
-            data: result
+            type: 'agent_completed', // Frontend expects this for final status
+            sessionId: sessionId,
+            result: result.result || result // Handle flat result or nested
           }));
         } catch (error) {
           console.error('Agent error:', error);
           ws.send(JSON.stringify({
-            type: 'error',
-            data: { message: error.message }
+            type: 'agent_error',
+            sessionId: sessionId,
+            error: error.message
           }));
         }
       }
@@ -336,15 +367,8 @@ app.post('/api/agent/start', async (req, res) => {
       });
     */
     
-    // The original `res.json` was part of the `try` block, but now it's outside the commented section.
-    // This `res.json` will now be unreachable due to the `res.status(400).json(...)` above it.
-    // However, to maintain the exact structure of the provided diff, I'm placing it here.
-    // In a real scenario, this `res.json` would likely be removed or moved into the commented block.
-    res.json({
-      success: true,
-      sessionId: id,
-      message: 'Agent started',
-    });
+    // Don't send another response - already sent deprecation error above
+    return;
   } catch (error) {
     res.status(500).json({
       error: error.message,
