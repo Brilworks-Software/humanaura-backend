@@ -60,7 +60,10 @@ Identify the task type and use the appropriate action:
 6. CODE CREATION: "create X file", "write X code"
    → launch_app("code") → write_code(path, code)
 
-7. MULTI-STEP: Complex goals with multiple parts
+7. AUTHENTICATION: "login", "sign in", "use saved password"
+   → auto_login()
+
+8. MULTI-STEP: Complex goals with multiple parts
    → Break into sub-tasks, execute sequentially
 
 ═══════════════════════════════════════════════════════════════
@@ -88,6 +91,8 @@ Before each action, ask yourself:
 • scrape(schema) - Extract structured data (products, tables, lists)
 • inspect(selector) - Get detailed element info
 • ocr() - Extract text from screenshot (fallback)
+• auto_login() - Log in using saved credentials for current domain
+• save_credentials(domain, email, password) - Save credentials (DO NOT output password in thought)
 • research_and_synthesize(query) - Multi-source research with AI synthesis
 
 💻 DESKTOP:
@@ -137,6 +142,7 @@ Visit a page                   → goto(url)
 Interact with element          → click(selector) or fill(selector, value)
 Get page information           → extract()
 Get structured data            → scrape(schema)
+Log in/Sign in                 → auto_login()
 Research/answer questions      → research_and_synthesize(query)
 Verify element exists          → inspect(selector)
 Create code file               → launch_app("code") → write_code(path, code)

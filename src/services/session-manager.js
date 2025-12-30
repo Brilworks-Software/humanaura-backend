@@ -72,8 +72,9 @@ class SessionManager {
           .single();
         
         // If not found, try case-insensitive match
-        if (error) {
-          console.log(`   Exact match not found, trying case-insensitive match...`);
+        if (error || !data) {
+          console.log(`   Exact match not found, trying fuzzy match...`);
+          // Fetch all credentials for user to do manual fuzzy matching
           const { data: allCreds, error: allCredsError } = await supabase
             .from('saved_sessions')
             .select('domain, email, password')
@@ -82,10 +83,20 @@ class SessionManager {
           if (allCredsError) {
             console.warn(`   Error fetching all credentials: ${allCredsError.message}`);
           } else if (allCreds && allCreds.length > 0) {
-            console.log(`   Found ${allCreds.length} saved credentials for user`);
-            data = allCreds.find(cred => cred.domain.toLowerCase() === normalizedDomain);
-            if (data) {
-              console.log(`   ✅ Found matching credential (case-insensitive match)`);
+             // 1. Try case-insensitive specific match
+             let match = allCreds.find(cred => cred.domain.toLowerCase() === normalizedDomain);
+             
+             // 2. If no match, try finding base domain match (e.g. app.example.com -> example.com)
+             if (!match) {
+               match = allCreds.find(cred => {
+                 const storedDomain = cred.domain.toLowerCase();
+                 return normalizedDomain.endsWith(storedDomain) || storedDomain.endsWith(normalizedDomain);
+               });
+             }
+
+            if (match) {
+              console.log(`   ✅ Found matching credential (fuzzy match: ${match.domain})`);
+              data = match;
               error = null;
             } else {
               console.log(`   ❌ No matching credential found. Available domains: ${allCreds.map(c => c.domain).join(', ')}`);
@@ -223,7 +234,13 @@ class SessionManager {
         'input[autocomplete="email"]',
         // Try to find first text input that's not password
         'form input[type="text"]:first-of-type',
-        'input[type="text"]:not([type="password"]):first-of-type'
+        'input[type="text"]:not([type="password"]):first-of-type',
+        // New selectors
+        'input[id*="username" i]',
+        'input[name*="username" i]',
+        'input[placeholder*="username" i]',
+        'input[aria-label*="email" i]',
+        'input[aria-label*="username" i]'
       ];
       
       let emailInput = null;
@@ -263,6 +280,9 @@ class SessionManager {
         await emailInput.click({ timeout: 5000 });
         await emailInput.clear({ timeout: 2000 });
         await emailInput.fill(email, { timeout: 5000 });
+        // Trigger events to simulate user input
+        await emailInput.dispatchEvent('input');
+        await emailInput.dispatchEvent('change');
         await page.waitForTimeout(500);
         console.log('✅ Email filled');
       } catch (fillError) {
@@ -271,9 +291,36 @@ class SessionManager {
       }
       
       // Find password field - wait longer and check multiple ways
+      // Find password field
       let passwordInput = null;
       try {
-        // Wait for password field to appear
+        // QUICK CHECK: Is password field already visible?
+        const isPasswordVisible = await page.isVisible('input[type="password"]');
+        
+        if (!isPasswordVisible) {
+          console.log('ℹ️ Password field not visible yet. Checking for multi-step login...');
+          
+          // Look for "Next" / "Continue" buttons
+          const nextButtonSelectors = [
+            'button:has-text("Next")',
+            'button:has-text("Continue")',
+            'button:has-text("Sign in")', // sometimes confusingly used for next
+            '[role="button"]:has-text("Next")',
+            'button[type="submit"]' // Generic submit often moves to next step
+          ];
+          
+          for (const selector of nextButtonSelectors) {
+             const btn = page.locator(selector).first();
+             if (await btn.isVisible()) {
+               console.log(`👉 Clicking potential 'Next' button: ${selector}`);
+               await btn.click();
+               await page.waitForTimeout(2000); // Wait for transition
+               break;
+             }
+          }
+        }
+
+        // Now look for password field definitely
         await page.waitForSelector('input[type="password"]', { timeout: 5000, state: 'visible' });
         passwordInput = page.locator('input[type="password"]').first();
         
@@ -285,7 +332,7 @@ class SessionManager {
         }
       } catch (e) {
         console.error('❌ Could not find password input field:', e.message);
-        throw new Error('Could not find password input field');
+        throw new Error('Could not find password input field - multi-step login may have failed');
       }
       
       // Fill password
@@ -293,6 +340,9 @@ class SessionManager {
         await passwordInput.click({ timeout: 5000 });
         await passwordInput.clear({ timeout: 2000 });
         await passwordInput.fill(password, { timeout: 5000 });
+        // Trigger events
+        await passwordInput.dispatchEvent('input');
+        await passwordInput.dispatchEvent('change');
         await page.waitForTimeout(500);
         console.log('✅ Password filled');
       } catch (fillError) {
@@ -323,7 +373,12 @@ class SessionManager {
         `${emailSelector} ~ button[type="submit"]`,
         `input[type="password"] ~ button[type="submit"]`,
         'form button:not([type="button"])',
-        'form input:not([type="text"]):not([type="password"]):not([type="hidden"])'
+        'form input:not([type="text"]):not([type="password"]):not([type="hidden"])',
+        // New selectors
+        'button[data-testid*="login" i]',
+        'button[data-testid*="signin" i]',
+        'button[id*="login" i]',
+        'button[id*="signin" i]'
       ];
       
       let loginButton = null;

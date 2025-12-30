@@ -5,3 +5,26 @@ screenshot*.png
 ocr_*.png
 .DS_Store
 
+
+# Python
+python-scripts/venv/
+python-scripts/__pycache__/
+python-scripts/**/__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+__pycache__/
+
+# Credentials & Sensitive Data
+python-scripts/credentials.json
+
+# Learned Workflows & Videos
+learned_workflows/
+*.mp4
+*.avi
+*.mov
+
+# Test Screenshots
+test_*.png
+test_*.jpg
