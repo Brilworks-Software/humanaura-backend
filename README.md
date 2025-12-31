@@ -508,6 +508,54 @@ Optional:
 
 ---
 
+## 🌐 Production Deployment (Render, Heroku, etc.)
+
+### Automatic Setup
+The project includes automated setup scripts for production:
+
+1. **Build Command**: `npm run build`
+   - Installs Node.js dependencies
+   - Creates Python virtual environment
+   - Installs Python dependencies (selenium, opencv, etc.)
+   - Installs Playwright browsers
+
+2. **Start Command**: `npm start`
+   - Checks and installs Python dependencies if needed
+   - Starts the Node.js server
+
+### Environment Variables (Required)
+Set these in your deployment platform:
+
+```bash
+# Gemini API
+GEMINI_API_KEY=your_gemini_api_key
+
+# Supabase
+SUPABASE_URL=https://your-project.supabase.co
+SUPABASE_ANON_KEY=your_supabase_anon_key
+
+# JWT
+JWT_SECRET=your_secret_key_change_in_production
+
+# Vision Provider (optional)
+VISION_PROVIDER=gemini  # or 'openai', 'ollama', 'hybrid'
+```
+
+### Render Configuration
+If deploying to Render:
+- **Build Command**: `npm run build`
+- **Start Command**: `npm start`
+- **Environment**: Node
+- Add all environment variables in Render dashboard
+
+### Important Notes for Production
+- Python 3.10+ must be available on the server
+- The build process automatically sets up Python dependencies
+- If Python setup fails, the server will continue but Python agent features will be unavailable
+- For Render, Python is pre-installed on their environment
+
+---
+
 ## 📝 Notes
 
 - Browser runs in **headless mode** in production automatically

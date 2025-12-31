@@ -8,9 +8,9 @@
     "start": "./start.sh",
     "dev": "node --watch src/server.js",
     "server": "node src/server.js",
-    "build": "echo 'No build step required for backend'",
+    "build": "./build.sh",
     "prod": "node src/server.js",
-    "postinstall": "npx playwright install chromium || true"
+    "postinstall": "npx playwright install chromium || true && chmod +x setup-python.sh && ./setup-python.sh || echo 'Python setup skipped'"
   },
   "keywords": [
     "ai",
