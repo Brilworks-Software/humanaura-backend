@@ -1,70 +1,64 @@
 #!/usr/bin/env python3
 """
-Browser Controller using Selenium
-Handles all Chrome browser interactions
+Browser Controller using Playwright
+Handles all browser interactions with bundled Chromium
 """
 import time
 import json
-from selenium import webdriver
-from selenium.webdriver.common.by import By
-from selenium.webdriver.common.keys import Keys
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
-from selenium.webdriver.chrome.service import Service
-from selenium.common.exceptions import TimeoutException, NoSuchElementException
-from webdriver_manager.chrome import ChromeDriverManager
+import base64
+from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
 
 
 class BrowserController:
     """
-    Selenium-based browser controller with anti-detection features
+    Playwright-based browser controller (no external Chrome required)
     """
     
     def __init__(self, user_id=None, headless=False, debug=False):
         self.user_id = user_id
         self.headless = headless
         self.debug = debug
-        self.driver = None
-        self.wait = None
+        self.playwright = None
+        self.browser = None
+        self.context = None
+        self.page = None
         
     def start(self):
-        """Initialize Chrome browser with anti-detection"""
+        """Initialize Chromium browser with Playwright"""
         if self.debug:
-            print(f"🚀 Starting Chrome browser (headless={self.headless})")
+            print(f"🚀 Starting Chromium browser (headless={self.headless})")
         
-        # Use standard Selenium ChromeOptions
-        options = webdriver.ChromeOptions()
+        # Start Playwright
+        self.playwright = sync_playwright().start()
         
-        if self.headless:
-            options.add_argument('--headless=new')
+        # Launch browser with anti-detection settings
+        self.browser = self.playwright.chromium.launch(
+            headless=self.headless,
+            args=[
+                '--no-sandbox',
+                '--disable-dev-shm-usage',
+                '--disable-blink-features=AutomationControlled'
+            ]
+        )
         
-        # Anti-detection arguments
-        options.add_argument('--no-sandbox')
-        options.add_argument('--disable-dev-shm-usage')
-        options.add_argument('--disable-blink-features=AutomationControlled')
-        options.add_argument('--disable-infobars')
-        options.add_argument('--window-size=1920,1080')
+        # Create context with anti-detection settings
+        self.context = self.browser.new_context(
+            viewport={'width': 1920, 'height': 1080},
+            user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36'
+        )
         
-        # User agent
-        options.add_argument('--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36')
-        
-        # Experimental options (use correct format)
-        options.add_experimental_option("excludeSwitches", ["enable-automation"])
-        options.add_experimental_option('useAutomationExtension', False)
-        
-        # Initialize driver with webdriver-manager
-        from selenium.webdriver.chrome.service import Service
-        from webdriver_manager.chrome import ChromeDriverManager
-        
-        service = Service(ChromeDriverManager().install())
-        self.driver = webdriver.Chrome(service=service, options=options)
+        # Create page
+        self.page = self.context.new_page()
         
         # Remove webdriver property
-        self.driver.execute_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
+        self.page.add_init_script("""
+            Object.defineProperty(navigator, 'webdriver', {
+                get: () => undefined
+            });
+        """)
         
-        # Set implicit wait
-        self.driver.implicitly_wait(10)
-        self.wait = WebDriverWait(self.driver, 10)
+        # Set default timeout
+        self.page.set_default_timeout(30000)
         
         if self.debug:
             print("✅ Browser started successfully")
@@ -77,202 +71,150 @@ class BrowserController:
         if self.debug:
             print(f"🌐 Navigating to: {url}")
         
-        self.driver.get(url)
-        time.sleep(1)  # Wait for page load
-        
-        return {
-            'url': self.driver.current_url,
-            'title': self.driver.title
-        }
+        try:
+            self.page.goto(url, wait_until='domcontentloaded')
+            time.sleep(1)
+            return {
+                'url': self.page.url,
+                'title': self.page.title()
+            }
+        except Exception as e:
+            return {'success': False, 'error': str(e), 'url': url}
     
-    def click(self, selector, timeout=10):
+    def click(self, selector, timeout=10000):
         """Click element by CSS selector"""
         if self.debug:
             print(f"🖱️  Clicking: {selector}")
         
         try:
-            element = WebDriverWait(self.driver, timeout).until(
-                EC.element_to_be_clickable((By.CSS_SELECTOR, selector))
-            )
-            
-            # Scroll into view
-            self.driver.execute_script("arguments[0].scrollIntoView(true);", element)
+            self.page.wait_for_selector(selector, timeout=timeout)
+            self.page.locator(selector).scroll_into_view_if_needed()
             time.sleep(0.3)
-            
-            # Click
-            element.click()
+            self.page.click(selector)
             time.sleep(0.5)
-            
             return {'success': True, 'selector': selector}
         except Exception as e:
             return {'success': False, 'error': str(e), 'selector': selector}
     
-    def fill(self, selector, value, timeout=10):
+    def fill(self, selector, value, timeout=10000):
         """Fill input field"""
         if self.debug:
             print(f"⌨️  Filling {selector} with: {value[:50]}...")
         
         try:
-            element = WebDriverWait(self.driver, timeout).until(
-                EC.presence_of_element_located((By.CSS_SELECTOR, selector))
-            )
-            
-            # Scroll into view
-            self.driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", element)
+            self.page.wait_for_selector(selector, timeout=timeout)
+            self.page.locator(selector).scroll_into_view_if_needed()
             time.sleep(0.3)
             
             # Clear and fill
-            element.clear()
+            self.page.fill(selector, '')
             time.sleep(0.1)
-            element.send_keys(value)
-            
-            # Trigger events
-            self.driver.execute_script("""
-                arguments[0].dispatchEvent(new Event('input', { bubbles: true }));
-                arguments[0].dispatchEvent(new Event('change', { bubbles: true }));
-            """, element)
-            
+            self.page.fill(selector, value)
             time.sleep(0.3)
             
-            # Verify the value was actually set
-            actual_value = element.get_attribute('value')
-            if actual_value != value:
-                if self.debug:
-                    print(f"⚠️  Warning: Expected '{value}' but got '{actual_value}'")
+            # Verify value
+            actual_value = self.page.input_value(selector)
+            if actual_value != value and self.debug:
+                print(f"⚠️  Warning: Expected '{value}' but got '{actual_value}'")
             
             return {'success': True, 'selector': selector, 'value_set': actual_value}
         except Exception as e:
             return {'success': False, 'error': str(e), 'selector': selector}
     
-    def get_text(self, selector=None, timeout=5):
-        """Get text content from element or entire page"""
+    def get_text(self, selector=None):
+        """Get text content"""
         try:
             if selector:
-                element = WebDriverWait(self.driver, timeout).until(
-                    EC.presence_of_element_located((By.CSS_SELECTOR, selector))
-                )
-                return element.text
+                return self.page.locator(selector).text_content()
             else:
-                # Get entire page text
-                return self.driver.find_element(By.TAG_NAME, 'body').text
+                return self.page.locator('body').text_content()
         except Exception as e:
-            return f"Error getting text: {str(e)}"
+            return f"Error: {str(e)}"
     
     def screenshot(self, filename=None):
         """Take screenshot"""
-        if filename:
-            self.driver.save_screenshot(filename)
-            return {'success': True, 'filename': filename}
-        else:
-            # Return base64
-            screenshot_base64 = self.driver.get_screenshot_as_base64()
-            return {'success': True, 'base64': screenshot_base64}
+        try:
+            if filename:
+                self.page.screenshot(path=filename)
+                return {'success': True, 'filename': filename}
+            else:
+                screenshot_bytes = self.page.screenshot()
+                screenshot_base64 = base64.b64encode(screenshot_bytes).decode('utf-8')
+                return {'success': True, 'base64': screenshot_base64}
+        except Exception as e:
+            return {'success': False, 'error': str(e)}
     
     def execute_script(self, script):
         """Execute JavaScript"""
-        return self.driver.execute_script(script)
+        return self.page.evaluate(script)
     
     def get_current_url(self):
         """Get current URL"""
-        return self.driver.current_url
+        return self.page.url
     
     def get_page_source(self):
         """Get page HTML source"""
-        return self.driver.page_source
+        return self.page.content()
+    
+    def get_dom_structure(self):
+        """Get simplified DOM structure"""
+        try:
+            dom_script = """
+                () => {
+                    const elements = document.querySelectorAll('a, button, input, textarea, select');
+                    return Array.from(elements).slice(0, 50).map(el => ({
+                        tag: el.tagName.toLowerCase(),
+                        type: el.type || '',
+                        id: el.id || '',
+                        class: el.className || '',
+                        text: el.textContent?.trim().substring(0, 50) || '',
+                        placeholder: el.placeholder || '',
+                        name: el.name || '',
+                        visible: el.offsetParent !== null
+                    }));
+                }
+            """
+            return self.page.evaluate(dom_script)
+        except Exception as e:
+            return []
     
     def find_elements(self, selector):
-        """Find all elements matching selector"""
+        """Find elements"""
         try:
-            elements = self.driver.find_elements(By.CSS_SELECTOR, selector)
+            elements = self.page.locator(selector).all()
             return [
                 {
-                    'tag': el.tag_name,
-                    'text': el.text[:100],
-                    'visible': el.is_displayed()
+                    'tag': el.evaluate('el => el.tagName.toLowerCase()'),
+                    'text': (el.text_content() or '')[:100],
+                    'visible': el.is_visible()
                 }
-                for el in elements[:20]  # Limit to 20
+                for el in elements[:20]
             ]
         except Exception as e:
             return []
     
-    def wait_for_element(self, selector, timeout=10):
-        """Wait for element to be present"""
+    def wait_for_element(self, selector, timeout=10000):
+        """Wait for element"""
         try:
-            element = WebDriverWait(self.driver, timeout).until(
-                EC.presence_of_element_located((By.CSS_SELECTOR, selector))
-            )
+            self.page.wait_for_selector(selector, timeout=timeout)
             return {'success': True, 'found': True}
-        except TimeoutException:
+        except PlaywrightTimeoutError:
             return {'success': False, 'found': False, 'error': 'Timeout'}
     
-    def get_dom_structure(self):
-        """
-        Get simplified DOM structure for AI analysis.
-        Extracts interactive elements with their selectors and attributes.
-        """
-        script = """
-        function getSimplifiedDOM() {
-            const interactive = document.querySelectorAll('a, button, input, select, textarea, [role="button"], [role="link"]');
-            let output = [];
-            
-            interactive.forEach(el => {
-                if (!el.offsetParent) return; // Skip hidden elements
-                
-                let info = [];
-                let tagName = el.tagName.toLowerCase();
-                let type = el.type || '';
-                let id = el.id ? `#${el.id}` : '';
-                let name = el.name ? `[name="${el.name}"]` : '';
-                let role = el.getAttribute('role');
-                let placeholder = el.placeholder ? `[placeholder="${el.placeholder}"]` : '';
-                let text = (el.innerText || el.value || '').substring(0, 50).replace(/\\s+/g, ' ').trim();
-                let href = el.href ? `(href: ${el.href})` : '';
-                
-                // Build robust selector
-                let selector = '';
-                if (el.id) selector = `#${el.id}`;
-                else if (el.name) selector = `${tagName}[name="${el.name}"]`;
-                else if (el.className) selector = `${tagName}.${el.className.split(' ').join('.')}`;
-                else selector = tagName;
-                
-                info.push(`${tagName}${id}${name}${placeholder}`);
-                if (text) info.push(`"${text}"`);
-                if (role) info.push(`role=${role}`);
-                if (href && !href.includes('javascript:')) info.push(href);
-                
-                output.push(`${info.join(' ')}  -->  ${selector}`);
-            });
-            
-            return output.join('\\n');
-        }
-        return getSimplifiedDOM();
-        """
-        try:
-            return self.driver.execute_script(script)
-        except Exception as e:
-            return f"Error extracting DOM: {str(e)}"
-
     def close(self):
         """Close browser"""
-        if self.driver:
+        if self.debug:
+            print("🔴 Closing browser")
+        
+        try:
+            if self.page:
+                self.page.close()
+            if self.context:
+                self.context.close()
+            if self.browser:
+                self.browser.close()
+            if self.playwright:
+                self.playwright.stop()
+        except Exception as e:
             if self.debug:
-                print("🔴 Closing browser")
-            self.driver.quit()
-            self.driver = None
-
-
-if __name__ == "__main__":
-    # Test the browser controller
-    browser = BrowserController(debug=True)
-    
-    try:
-        browser.start()
-        result = browser.goto('https://www.google.com')
-        print(f"Navigated to: {result['title']}")
-        
-        # Take screenshot
-        browser.screenshot('test_screenshot.png')
-        print("Screenshot saved")
-        
-    finally:
-        browser.close()
+                print(f"⚠️  Error closing browser: {e}")

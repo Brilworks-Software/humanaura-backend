@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: humanaura-backend
+    env: node
+    buildCommand: npm run build
+    startCommand: npm start
+    envVars:
+      - key: NODE_VERSION
+        value: 18
+      - key: PYTHON_VERSION
+        value: 3.11
+    # Note: Render free tier doesn't include Chrome/Chromium
+    # For Selenium to work, you may need to upgrade to a paid plan
+    # or use Docker deployment with Chrome pre-installed

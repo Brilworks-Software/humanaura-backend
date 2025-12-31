@@ -550,9 +550,22 @@ If deploying to Render:
 
 ### Important Notes for Production
 - Python 3.10+ must be available on the server
-- The build process automatically sets up Python dependencies
+- **Now using Playwright instead of Selenium** - Comes with bundled Chromium browser
+- No external Chrome installation required - Playwright includes its own browser binaries
+- The build process automatically:
+  1. Installs Python dependencies
+  2. Installs Playwright
+  3. Downloads Playwright's bundled Chromium browser
 - If Python setup fails, the server will continue but Python agent features will be unavailable
 - For Render, Python is pre-installed on their environment
+- **Works on all platforms** including restricted environments like Render free tier
+
+### Migration from Selenium to Playwright
+The Python agent now uses Playwright instead of Selenium for better reliability and portability:
+- ✅ **No Chrome installation required** - Uses bundled Chromium
+- ✅ **Works in restricted environments** (Render, Heroku, etc.)
+- ✅ **Better performance** and more reliable automation
+- ✅ **Same API** - No changes needed to existing code
 
 ---
 

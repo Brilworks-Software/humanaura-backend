@@ -23,6 +23,11 @@ if command -v python3 &> /dev/null; then
     source python-scripts/venv/bin/activate
     pip install --upgrade pip
     pip install -r python-scripts/requirements.txt
+    
+    # Install Playwright browsers (bundled Chromium)
+    echo "🌐 Installing Playwright browsers..."
+    playwright install chromium || echo "⚠️  Playwright browser installation had issues"
+    
     deactivate
     
     echo "✅ Python environment setup complete"
