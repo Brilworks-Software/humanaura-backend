@@ -84,7 +84,10 @@ class PythonAgentOrchestrator extends EventEmitter {
         userId: userId || null,
         goal: goal,
         options: {
-          headless: options.headless !== undefined ? options.headless : false,
+          // Always use headless in production or if explicitly set
+          headless: process.env.NODE_ENV === 'production' || options.headless !== undefined ? 
+                    (process.env.NODE_ENV === 'production' ? true : options.headless) : 
+                    false,
           credentials: credentialsData,  // Pass credentials to Python agent
           ...options
         }

@@ -25,6 +25,13 @@ class BrowserController:
         
     def start(self):
         """Initialize Chromium browser with Playwright"""
+        # Force headless if no DISPLAY environment variable (production server)
+        import os
+        if not os.environ.get('DISPLAY'):
+            if not self.headless and self.debug:
+                print("⚠️  No DISPLAY detected, forcing headless mode")
+            self.headless = True
+        
         if self.debug:
             print(f"🚀 Starting Chromium browser (headless={self.headless})")
         
