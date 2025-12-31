@@ -40,11 +40,12 @@ class PythonAgentOrchestrator extends EventEmitter {
    * @param {Object} params - Task parameters
    * @param {string} params.userId - User ID
    * @param {string} params.goal - User's goal/task
+   * @param {string} params.sessionId - Session ID for tracking
    * @param {Object} params.options - Agent options (headless, etc.)
    * @returns {Promise<Object>} Task result
    */
   async startTask(params) {
-    const { userId, goal, options = {} } = params;
+    const { userId, goal, sessionId, options = {} } = params;
 
     if (!goal) {
       throw new Error('goal is required');
@@ -88,6 +89,7 @@ class PythonAgentOrchestrator extends EventEmitter {
           headless: process.env.NODE_ENV === 'production' || options.headless !== undefined ? 
                     (process.env.NODE_ENV === 'production' ? true : options.headless) : 
                     false,
+          sessionId: sessionId,  // Pass sessionId for screenshot file naming
           credentials: credentialsData,  // Pass credentials to Python agent
           ...options
         }

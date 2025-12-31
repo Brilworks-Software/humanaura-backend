@@ -6,6 +6,8 @@ Orchestrates browser automation and decision making using Gemini AI
 import sys
 import json
 import time
+import os
+from pathlib import Path
 from browser_controller import BrowserController
 from gemini_client import GeminiClient
 
@@ -20,11 +22,17 @@ class BrowserAgent:
         self.goal = goal
         self.options = options or {}
         self.credentials_data = options.get('credentials', {}) if options else {}  # Credentials passed from Node.js
+        self.session_id = options.get('sessionId', f'session-{int(time.time() * 1000)}')
         self.browser = None
         self.gemini = GeminiClient()
         self.action_history = []
         self.status = 'initialized'
         self.max_steps = 30
+        
+        # Setup screenshot directory
+        self.screenshot_dir = Path(__file__).parent.parent / 'public' / 'screenshots'
+        self.screenshot_dir.mkdir(parents=True, exist_ok=True)
+        self.screenshot_path = self.screenshot_dir / f'{self.session_id}.png'
         
     def send_update(self, event_type, data=None):
         """Send update to Node.js via stdout"""
@@ -73,11 +81,13 @@ class BrowserAgent:
                 # Send URL update
                 self.send_update('current_url', {'url': current_url})
                 
-                # Send screenshot update for live view
+                # Save screenshot to file and send URL
                 try:
-                    screen_data = self.browser.screenshot()
-                    if screen_data.get('success') and screen_data.get('base64'):
-                        self.send_update('browser_screenshot', {'screenshot': screen_data['base64']})
+                    screen_data = self.browser.screenshot(filename=str(self.screenshot_path))
+                    if screen_data.get('success'):
+                        # Send screenshot URL (relative to public directory)
+                        screenshot_url = f'/screenshots/{self.session_id}.png?t={int(time.time() * 1000)}'
+                        self.send_update('browser_screenshot', {'screenshotUrl': screenshot_url})
                 except Exception as e:
                     print(f"⚠️ Screenshot failed: {e}", file=sys.stderr)
 
@@ -162,6 +172,10 @@ class BrowserAgent:
             if self.browser:
                 time.sleep(2)
                 self.browser.close()
+            
+            # Cleanup screenshot file (optional - keep for debugging)
+            # if self.screenshot_path.exists():
+            #     self.screenshot_path.unlink()
 
     def execute_action(self, action):
         """Execute a single browser action"""

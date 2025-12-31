@@ -1,0 +1,8 @@
+# Ignore all screenshot files
+*.png
+*.jpg
+*.jpeg
+*.gif
+
+# But keep this directory
+!.gitignore

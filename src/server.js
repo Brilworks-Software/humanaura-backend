@@ -221,6 +221,7 @@ wss.on('connection', (ws) => {
           const result = await orchestrator.startTask({
             userId,
             goal,
+            sessionId,  // Pass sessionId to orchestrator
             options: {
               headless: false,
               ...options
