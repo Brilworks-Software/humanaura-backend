@@ -227,10 +227,16 @@ wss.on('connection', (ws) => {
             }
           });
           
+          // Ensure result is properly formatted as a string
+          const resultData = result.result || result;
+          const formattedResult = typeof resultData === 'string' 
+            ? resultData 
+            : JSON.stringify(resultData);
+          
           ws.send(JSON.stringify({
             type: 'agent_completed', // Frontend expects this for final status
             sessionId: sessionId,
-            result: result.result || result // Handle flat result or nested
+            result: formattedResult
           }));
         } catch (error) {
           console.error('Agent error:', error);

@@ -117,8 +117,13 @@ class BrowserController:
                 EC.presence_of_element_located((By.CSS_SELECTOR, selector))
             )
             
+            # Scroll into view
+            self.driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", element)
+            time.sleep(0.3)
+            
             # Clear and fill
             element.clear()
+            time.sleep(0.1)
             element.send_keys(value)
             
             # Trigger events
@@ -129,7 +134,13 @@ class BrowserController:
             
             time.sleep(0.3)
             
-            return {'success': True, 'selector': selector}
+            # Verify the value was actually set
+            actual_value = element.get_attribute('value')
+            if actual_value != value:
+                if self.debug:
+                    print(f"⚠️  Warning: Expected '{value}' but got '{actual_value}'")
+            
+            return {'success': True, 'selector': selector, 'value_set': actual_value}
         except Exception as e:
             return {'success': False, 'error': str(e), 'selector': selector}
     

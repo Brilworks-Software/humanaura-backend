@@ -19,6 +19,7 @@ class BrowserAgent:
         self.user_id = user_id
         self.goal = goal
         self.options = options or {}
+        self.credentials_data = options.get('credentials', {}) if options else {}  # Credentials passed from Node.js
         self.browser = None
         self.gemini = GeminiClient()
         self.action_history = []
@@ -69,6 +70,9 @@ class BrowserAgent:
                 # 1. Gather State
                 current_url = self.browser.get_current_url()
                 
+                # Send URL update
+                self.send_update('current_url', {'url': current_url})
+                
                 # Send screenshot update for live view
                 try:
                     screen_data = self.browser.screenshot()
@@ -101,6 +105,23 @@ class BrowserAgent:
                 if action['type'] == 'finish':
                     final_result = action.get('data', {}).get('message', 'Task completed')
                     break
+                
+                # Check if same action is being repeated (infinite loop detection)
+                if len(self.action_history) >= 3:
+                    recent_actions = [h['action'] for h in self.action_history[-3:]]
+                    current_action_key = f"{action['type']}:{action.get('data', {}).get('selector', '')}:{action.get('data', {}).get('value', '')}"
+                    
+                    # Count identical recent actions
+                    identical_count = sum(1 for a in recent_actions 
+                                        if f"{a['type']}:{a.get('data', {}).get('selector', '')}:{a.get('data', {}).get('value', '')}" == current_action_key)
+                    
+                    if identical_count >= 2:
+                        print(f"⚠️  Loop detected: Same action repeated {identical_count} times. Trying alternative...")
+                        self.send_update('warning', {'message': 'Loop detected, trying alternative approach'})
+                        # Force a different action by adding context
+                        context['loop_detected'] = True
+                        decision = self.gemini.decide_next_action(context)
+                        action = decision.get('action')
                     
                 result = self.execute_action(action)
                 
@@ -191,7 +212,7 @@ class BrowserAgent:
             elif action_type == 'auto_login':
                 # Use legacy logic for robust login
                 from session_manager import SessionManager
-                session = SessionManager(self.user_id)
+                session = SessionManager(self.user_id, credentials_data=self.credentials_data)
                 domain = data.get('domain') or self.browser.get_current_url()
                 result = session.auto_login(self.browser, domain)
                 

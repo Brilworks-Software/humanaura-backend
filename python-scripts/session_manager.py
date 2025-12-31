@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
 Session Manager for handling credentials and auto-login
+Credentials are now passed from Node.js (which fetches from Supabase)
 """
 import os
 import json
@@ -10,32 +11,25 @@ from pathlib import Path
 class SessionManager:
     """
     Manages user sessions and credentials
-    Note: This is a simplified version. In production, integrate with Supabase
+    Credentials are passed from Node.js backend (which fetches from Supabase)
     """
     
-    def __init__(self, user_id=None):
+    def __init__(self, user_id=None, credentials_data=None):
         self.user_id = user_id
+        self.credentials_data = credentials_data or {}  # Dict of domain -> {email, password}
+        # Keep file as fallback for backward compatibility
         self.credentials_file = Path(__file__).parent / 'credentials.json'
     
     def save_credentials(self, domain, email, password):
-        """Save credentials for a domain"""
+        """Save credentials for a domain (in-memory only)"""
         # Normalize domain
         domain = domain.replace('https://', '').replace('http://', '').replace('www.', '').lower()
         
-        # Load existing credentials
-        credentials = self._load_credentials()
-        
-        # Save new credentials
-        if self.user_id not in credentials:
-            credentials[self.user_id] = {}
-        
-        credentials[self.user_id][domain] = {
+        # Save to in-memory credentials
+        self.credentials_data[domain] = {
             'email': email,
             'password': password
         }
-        
-        # Save to file
-        self._save_credentials(credentials)
         
         return {'success': True, 'domain': domain}
     
@@ -44,14 +38,23 @@ class SessionManager:
         # Normalize domain
         domain = domain.replace('https://', '').replace('http://', '').replace('www.', '').lower()
         
-        credentials = self._load_credentials()
+        # First check in-memory credentials (passed from Node.js)
+        if domain in self.credentials_data:
+            return self.credentials_data[domain]
         
-        if self.user_id in credentials and domain in credentials[self.user_id]:
-            return credentials[self.user_id][domain]
+        # Try fuzzy matching in in-memory credentials
+        for saved_domain, creds in self.credentials_data.items():
+            if domain.endswith(saved_domain) or saved_domain.endswith(domain):
+                return creds
         
-        # Try fuzzy matching (e.g., app.example.com -> example.com)
-        if self.user_id in credentials:
-            for saved_domain, creds in credentials[self.user_id].items():
+        # Fallback to file for backward compatibility
+        file_creds = self._load_credentials()
+        if self.user_id in file_creds and domain in file_creds[self.user_id]:
+            return file_creds[self.user_id][domain]
+        
+        # Try fuzzy matching in file
+        if self.user_id in file_creds:
+            for saved_domain, creds in file_creds[self.user_id].items():
                 if domain.endswith(saved_domain) or saved_domain.endswith(domain):
                     return creds
         

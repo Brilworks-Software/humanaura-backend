@@ -3,9 +3,23 @@ import EventEmitter from 'events';
 import { spawn } from 'child_process';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { existsSync } from 'fs';
+import { createClient } from '@supabase/supabase-js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
+
+// Lazy-load Supabase client to ensure env vars are loaded first
+let supabase = null;
+function getSupabase() {
+  if (!supabase && process.env.SUPABASE_URL && process.env.SUPABASE_ANON_KEY) {
+    supabase = createClient(
+      process.env.SUPABASE_URL,
+      process.env.SUPABASE_ANON_KEY
+    );
+  }
+  return supabase;
+}
 
 /**
  * Python Agent Orchestrator
@@ -37,12 +51,41 @@ class PythonAgentOrchestrator extends EventEmitter {
     }
 
     try {
+      // Fetch all credentials for the user from Supabase
+      let credentialsData = {};
+      if (userId) {
+        try {
+          const supabaseClient = getSupabase();
+          if (supabaseClient) {
+            const { data, error } = await supabaseClient
+              .from('saved_sessions')
+              .select('domain, email, password')
+              .eq('user_id', userId);
+            
+            if (!error && data) {
+              // Convert array to object: { "domain.com": { email, password }, ... }
+              credentialsData = data.reduce((acc, cred) => {
+                acc[cred.domain] = {
+                  email: cred.email,
+                  password: cred.password
+                };
+                return acc;
+              }, {});
+              console.log(`📋 Loaded ${Object.keys(credentialsData).length} credential(s) for user ${userId}`);
+            }
+          }
+        } catch (error) {
+          console.warn('⚠️ Failed to load credentials from Supabase:', error.message);
+        }
+      }
+
       // Prepare input for Python agent
       const input = {
         userId: userId || null,
         goal: goal,
         options: {
           headless: options.headless !== undefined ? options.headless : false,
+          credentials: credentialsData,  // Pass credentials to Python agent
           ...options
         }
       };
@@ -74,10 +117,23 @@ class PythonAgentOrchestrator extends EventEmitter {
       const scriptPath = join(__dirname, '../../python-scripts', `${scriptName}.py`);
       const inputJson = JSON.stringify(data);
 
+      // Determine Python executable path (prefer venv)
+      const pythonScriptsDir = join(__dirname, '../../python-scripts');
+      const venvPython = join(pythonScriptsDir, 'venv', 'bin', 'python');
+      const rootVenvPython = join(__dirname, '../../.venv', 'bin', 'python');
+      
+      // Check which venv exists and use it
+      let pythonExecutable = 'python3'; // fallback
+      if (existsSync(venvPython)) {
+        pythonExecutable = venvPython;
+      } else if (existsSync(rootVenvPython)) {
+        pythonExecutable = rootVenvPython;
+      }
+
       // Spawn Python process
-      this.currentProcess = spawn('python3', [scriptPath, inputJson], {
+      this.currentProcess = spawn(pythonExecutable, [scriptPath, inputJson], {
         env: { ...process.env, PYTHONUNBUFFERED: '1' },
-        cwd: join(__dirname, '../../python-scripts')
+        cwd: pythonScriptsDir
       });
       
       const pythonProcess = this.currentProcess;

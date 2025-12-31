@@ -1,4 +1,5 @@
 import os
+import sys
 import json
 import time
 import google.generativeai as genai
@@ -19,7 +20,7 @@ class GeminiClient:
             raise ValueError('GEMINI_API_KEY environment variable is required')
             
         genai.configure(api_key=self.api_key)
-        self.model = genai.GenerativeModel('gemini-2.0-flash-exp')
+        self.model = genai.GenerativeModel('gemini-2.0-flash')
         
     def get_system_prompt(self):
         """
