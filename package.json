@@ -10,7 +10,7 @@
     "server": "node src/server.js",
     "build": "./build.sh",
     "prod": "node src/server.js",
-    "postinstall": "npx playwright install chromium || true && chmod +x setup-python.sh && ./setup-python.sh || echo 'Python setup skipped'"
+    "postinstall": "npx playwright install chromium || true"
   },
   "keywords": [
     "ai",
@@ -22,21 +22,11 @@
   "license": "MIT",
   "dependencies": {
     "@google/generative-ai": "^0.21.0",
-    "@nut-tree-fork/nut-js": "^4.2.6",
-    "@supabase/supabase-js": "^2.89.0",
-    "@tensorflow/tfjs-node": "^4.22.0",
-    "bcryptjs": "^3.0.3",
-    "canvas": "^3.2.0",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
     "express": "^4.18.2",
-    "jimp": "^1.6.0",
-    "jsonwebtoken": "^9.0.3",
-    "multer": "^1.4.5-lts.1",
     "ollama": "^0.6.3",
     "playwright": "^1.48.0",
-    "sharp": "^0.34.5",
-    "tesseract.js": "^5.0.4",
     "ws": "^8.16.0"
   }
 }

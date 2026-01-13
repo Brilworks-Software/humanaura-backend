@@ -5,26 +5,30 @@ screenshot*.png
 ocr_*.png
 .DS_Store
 
+# Uploads and temp files
+uploads/*
+!uploads/.gitkeep
+temp_frames/*
+!temp_frames/.gitkeep
 
-# Python
-python-scripts/venv/
-python-scripts/__pycache__/
-python-scripts/**/__pycache__/
+# Recordings (auto-generated Playwright scripts)
+recordings/*
+!recordings/.gitkeep
+!recordings/README.md
+
+# Python (legacy - no longer used after migration to JavaScript)
+.venv/
+python-scripts/
 *.pyc
 *.pyo
 *.pyd
-.Python
 __pycache__/
 
 # Credentials & Sensitive Data
-python-scripts/credentials.json
+credentials.json
+sessions.json
 
-# Learned Workflows & Videos
-learned_workflows/
-*.mp4
-*.avi
-*.mov
-
-# Test Screenshots
-test_*.png
-test_*.jpg
+# IDE and tooling
+.qodo/
+.zencoder/
+.zenflow/

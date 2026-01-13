@@ -1,37 +1,16 @@
-import PythonBridge from './python-bridge.js';
+import BrowserAgent from './browser-agent.js';
 import EventEmitter from 'events';
-import { spawn } from 'child_process';
-import { join, dirname } from 'path';
-import { fileURLToPath } from 'url';
-import { existsSync } from 'fs';
-import { createClient } from '@supabase/supabase-js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-
-// Lazy-load Supabase client to ensure env vars are loaded first
-let supabase = null;
-function getSupabase() {
-  if (!supabase && process.env.SUPABASE_URL && process.env.SUPABASE_ANON_KEY) {
-    supabase = createClient(
-      process.env.SUPABASE_URL,
-      process.env.SUPABASE_ANON_KEY
-    );
-  }
-  return supabase;
-}
 
 /**
- * Python Agent Orchestrator
- * Manages the Python-based browser agent and streams updates to the frontend
+ * Agent Orchestrator (JavaScript-based)
+ * Manages the JavaScript browser agent and streams updates to the frontend
  */
 class PythonAgentOrchestrator extends EventEmitter {
   constructor(options = {}) {
     super();
-    this.bridge = new PythonBridge({
-      debug: options.debug || false,
-      timeout: options.timeout || 300000 // 5 minutes default
-    });
+    this.debug = options.debug || false;
+    this.timeout = options.timeout || 300000; // 5 minutes default
     this.currentAgent = null;
   }
 
@@ -52,54 +31,25 @@ class PythonAgentOrchestrator extends EventEmitter {
     }
 
     try {
-      // Fetch all credentials for the user from Supabase
-      let credentialsData = {};
-      if (userId) {
-        try {
-          const supabaseClient = getSupabase();
-          if (supabaseClient) {
-            const { data, error } = await supabaseClient
-              .from('saved_sessions')
-              .select('domain, email, password')
-              .eq('user_id', userId);
-            
-            if (!error && data) {
-              // Convert array to object: { "domain.com": { email, password }, ... }
-              credentialsData = data.reduce((acc, cred) => {
-                acc[cred.domain] = {
-                  email: cred.email,
-                  password: cred.password
-                };
-                return acc;
-              }, {});
-              console.log(`📋 Loaded ${Object.keys(credentialsData).length} credential(s) for user ${userId}`);
-            }
-          }
-        } catch (error) {
-          console.warn('⚠️ Failed to load credentials from Supabase:', error.message);
-        }
-      }
+      // No credentials storage - simplified version
+      const credentialsData = {};
+      console.log(`📋 Loaded 0 credential(s) for user ${userId || 'none'}`);
 
-      // Prepare input for Python agent
-      const input = {
-        userId: userId || null,
-        goal: goal,
-        options: {
-          // Always use headless in production or if explicitly set
-          headless: process.env.NODE_ENV === 'production' || options.headless !== undefined ? 
-                    (process.env.NODE_ENV === 'production' ? true : options.headless) : 
-                    false,
-          sessionId: sessionId,  // Pass sessionId for screenshot file naming
-          credentials: credentialsData,  // Pass credentials to Python agent
-          ...options
-        }
+      // Prepare options for JavaScript agent
+      const agentOptions = {
+        // Always use headless in production or if explicitly set
+        headless: process.env.NODE_ENV === 'production' || options.headless !== undefined ? 
+                  (process.env.NODE_ENV === 'production' ? true : options.headless) : 
+                  false,
+        sessionId: sessionId,
+        credentials: credentialsData,
+        ...options
       };
 
       this.emit('task_started', { userId, goal });
 
-      // Execute Python agent
-      // Note: For long-running tasks, we need to handle streaming updates
-      const result = await this.executeWithStreaming('agent', input);
+      // Execute JavaScript agent
+      const result = await this.executeWithStreaming(userId, goal, agentOptions);
 
       this.emit('task_completed', { result });
 
@@ -112,117 +62,41 @@ class PythonAgentOrchestrator extends EventEmitter {
   }
 
   /**
-   * Execute Python script with streaming updates
-   * @param {string} scriptName - Python script name
-   * @param {Object} data - Input data
+   * Execute JavaScript agent with streaming updates
+   * @param {string} userId - User ID
+   * @param {string} goal - Task goal
+   * @param {Object} options - Agent options
    * @returns {Promise<Object>} Final result
    */
-  async executeWithStreaming(scriptName, data) {
+  async executeWithStreaming(userId, goal, options) {
     return new Promise((resolve, reject) => {
-      const scriptPath = join(__dirname, '../../python-scripts', `${scriptName}.py`);
-      const inputJson = JSON.stringify(data);
+      // Create JavaScript agent
+      const agent = new BrowserAgent(userId, goal, options);
+      this.currentAgent = agent;
 
-      // Determine Python executable path (prefer venv)
-      const pythonScriptsDir = join(__dirname, '../../python-scripts');
-      const venvPython = join(pythonScriptsDir, 'venv', 'bin', 'python');
-      const rootVenvPython = join(__dirname, '../../.venv', 'bin', 'python');
-      
-      // Check which venv exists and use it
-      let pythonExecutable = 'python3'; // fallback
-      if (existsSync(venvPython)) {
-        pythonExecutable = venvPython;
-      } else if (existsSync(rootVenvPython)) {
-        pythonExecutable = rootVenvPython;
-      }
-
-      // Spawn Python process
-      this.currentProcess = spawn(pythonExecutable, [scriptPath, inputJson], {
-        env: { ...process.env, PYTHONUNBUFFERED: '1' },
-        cwd: pythonScriptsDir
-      });
-      
-      const pythonProcess = this.currentProcess;
-
-      let stdout = '';
-      let stderr = '';
       let finalResult = null;
-      
-      // ... (rest of logic handles pythonProcess events) ...
-      // But I need to preserve the event handlers logic, so I will replace the start and end of the method
-      // Wait, replacement needs to match EXACT lines.
-      
-      // I will just replace the start of executeWithStreaming to assignment
-      
 
-
-      // Handle stdout (streaming updates + final result)
-      pythonProcess.stdout.on('data', (data) => {
-        const output = data.toString();
-        stdout += output;
-
-        // Try to parse each line as JSON (streaming updates)
-        const lines = output.split('\n').filter(line => line.trim());
+      // Listen to agent updates and forward them
+      agent.on('update', (update) => {
+        // Emit to external listeners
+        this.emit('agent_update', update);
         
-        for (const line of lines) {
-          try {
-            const update = JSON.parse(line);
-            
-            // Check if it's a streaming update or final result
-            if (update.type) {
-              // Streaming update - emit event
-              this.emit('agent_update', update);
-            } else if (update.success !== undefined) {
-              // Final result
-              finalResult = update;
-            }
-          } catch (e) {
-            // Not JSON, might be debug output
-            if (this.bridge.debug) {
-              console.log('Python output:', line);
-            }
-          }
+        // Check for final result
+        if (update.type === 'task_completed') {
+          finalResult = update.result;
         }
       });
 
-      // Handle stderr
-      pythonProcess.stderr.on('data', (data) => {
-        stderr += data.toString();
-        if (this.bridge.debug) {
-          console.warn('Python stderr:', data.toString());
-        }
-      });
-
-      // Handle process exit
-      pythonProcess.on('close', (code) => {
-        if (code !== 0) {
-          return reject(new Error(
-            `Python agent exited with code ${code}\nStderr: ${stderr}`
-          ));
-        }
-
-        if (finalResult) {
-          if (finalResult.success) {
-            resolve(finalResult);
-          } else {
-            reject(new Error(finalResult.error || 'Python agent failed'));
-          }
-        } else {
-          // Try to parse last line of stdout as result
-          try {
-            const lines = stdout.trim().split('\n');
-            const lastLine = lines[lines.length - 1];
-            const result = JSON.parse(lastLine);
-            resolve(result);
-          } catch (e) {
-            reject(new Error('Failed to parse Python agent result'));
-          }
-        }
-      });
-
-      // Handle process errors
-      pythonProcess.on('error', (error) => {
-        reject(new Error(`Failed to spawn Python process: ${error.message}`));
-      });
+      // Run the agent
+      agent.run()
+        .then((result) => {
+          this.currentAgent = null;
+          resolve(result);
+        })
+        .catch((error) => {
+          this.currentAgent = null;
+          reject(error);
+        });
     });
   }
 
@@ -230,9 +104,9 @@ class PythonAgentOrchestrator extends EventEmitter {
    * Stop the current agent task
    */
   async stopTask() {
-    if (this.currentProcess) {
-      this.currentProcess.kill();
-      this.currentProcess = null;
+    if (this.currentAgent) {
+      // The agent will clean up in its finally block
+      this.currentAgent = null;
       this.emit('task_stopped', {});
       return true;
     }
