@@ -61,12 +61,17 @@ class RecorderService {
 
     try {
       // Launch browser with persistent context (same profile as agent)
+      // On production (Render), use bundled Chromium instead of system Chrome
+      const isProduction = process.env.NODE_ENV === 'production' || !process.env.DISPLAY;
+      const useSystemChrome = existsSync(this.userDataDir) && !isProduction;
+      
       // Note: --no-sandbox is not supported when using channel: 'chrome' (system Chrome)
+      // But it's needed for bundled Chromium in restricted environments
       const contextOptions = {
         headless: false, // Recording always needs headed mode
-        channel: 'chrome',
+        ...(useSystemChrome ? { channel: 'chrome' } : {}),
         args: [
-          // '--no-sandbox', // Not supported with system Chrome
+          ...(useSystemChrome ? [] : ['--no-sandbox']), // Only use --no-sandbox with bundled Chromium
           '--disable-dev-shm-usage',
           '--disable-blink-features=AutomationControlled',
           '--disable-features=IsolateOrigins,site-per-process'
@@ -76,7 +81,7 @@ class RecorderService {
         ignoreDefaultArgs: ['--enable-automation']
       };
 
-      if (existsSync(this.userDataDir)) {
+      if (useSystemChrome) {
         console.log(`✓ Using Chrome profile: ${this.userDataDir}`);
         this.recordingContext = await chromium.launchPersistentContext(
           this.userDataDir,
@@ -84,9 +89,16 @@ class RecorderService {
         );
         this.recordingBrowser = this.recordingContext.browser();
       } else {
-        console.log(`⚠️  Profile not found, using default Chromium`);
-        this.recordingBrowser = await chromium.launch({ headless: false });
-        this.recordingContext = await this.recordingBrowser.newContext(contextOptions);
+        console.log(`⚠️  Using bundled Chromium (production mode or no profile)`);
+        this.recordingBrowser = await chromium.launch({ 
+          headless: false,
+          args: contextOptions.args
+        });
+        this.recordingContext = await this.recordingBrowser.newContext({
+          viewport: contextOptions.viewport,
+          userAgent: contextOptions.userAgent,
+          ignoreHTTPSErrors: true
+        });
       }
 
       // Start recording using Playwright's built-in code generation
@@ -525,20 +537,41 @@ async function replay(customParams = {}) {
     console.log('📝 Parameters:', JSON.stringify(params, null, 2));
   }
   
-  // Launch browser with same profile
+  // Launch browser
+  // Try to use Chrome profile if available, otherwise use bundled Chromium
   const userDataDir = '/home/brilworks/.config/google-chrome/Profile 3';
-  const context = await chromium.launchPersistentContext(userDataDir, {
-    headless: false,
-    channel: 'chrome',
-    args: [
-      // '--no-sandbox', // Not supported with system Chrome
-      '--disable-dev-shm-usage',
-      '--disable-blink-features=AutomationControlled',
-      '--disable-features=IsolateOrigins,site-per-process'
-    ],
-    viewport: { width: 1920, height: 1080 },
-    ignoreDefaultArgs: ['--enable-automation']
-  });
+  
+  let context;
+  try {
+    // Try to use system Chrome with profile (if available)
+    context = await chromium.launchPersistentContext(userDataDir, {
+      headless: false,
+      channel: 'chrome',
+      args: [
+        '--disable-dev-shm-usage',
+        '--disable-blink-features=AutomationControlled',
+        '--disable-features=IsolateOrigins,site-per-process'
+      ],
+      viewport: { width: 1920, height: 1080 },
+      ignoreDefaultArgs: ['--enable-automation']
+    });
+  } catch (error) {
+    // Fallback to bundled Chromium (for production/cloud environments)
+    console.log('⚠️  Using bundled Chromium (Chrome profile not available)');
+    const browser = await chromium.launch({
+      headless: false,
+      args: [
+        '--no-sandbox',
+        '--disable-dev-shm-usage',
+        '--disable-blink-features=AutomationControlled',
+        '--disable-features=IsolateOrigins,site-per-process'
+      ]
+    });
+    context = await browser.newContext({
+      viewport: { width: 1920, height: 1080 },
+      ignoreHTTPSErrors: true
+    });
+  }
   
   const page = context.pages()[0] || await context.newPage();
   

@@ -10,7 +10,7 @@
     "server": "node src/server.js",
     "build": "./build.sh",
     "prod": "node src/server.js",
-    "postinstall": "npx playwright install chromium || true"
+    "postinstall": "npx playwright install chromium || echo 'Playwright browser installation skipped'"
   },
   "keywords": [
     "ai",

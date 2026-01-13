@@ -318,6 +318,58 @@ app.post('/api/agent/stop', async (req, res) => {
   }
 });
 
+/**
+ * Tasks API endpoints
+ */
+
+// List all tasks (for now, return empty array or recordings as tasks)
+app.get('/api/tasks', (req, res) => {
+  try {
+    // For now, return empty array since task system is not fully implemented
+    // In the future, this could return saved tasks from a database
+    res.json({ tasks: [] });
+  } catch (error) {
+    console.error('Failed to list tasks:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Get specific task
+app.get('/api/tasks/:taskId', (req, res) => {
+  try {
+    const { taskId } = req.params;
+    res.status(404).json({ error: 'Task not found' });
+  } catch (error) {
+    console.error('Failed to get task:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Execute a task
+app.post('/api/tasks/:taskId/execute', async (req, res) => {
+  try {
+    const { taskId } = req.params;
+    const { sessionId } = req.body;
+    
+    // For now, return error since task execution is not fully implemented
+    res.status(501).json({ error: 'Task execution not yet implemented' });
+  } catch (error) {
+    console.error('Failed to execute task:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Delete a task
+app.delete('/api/tasks/:taskId', (req, res) => {
+  try {
+    const { taskId } = req.params;
+    res.status(404).json({ error: 'Task not found' });
+  } catch (error) {
+    console.error('Failed to delete task:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
 const PORT = process.env.PORT || 3001;
 
 server.listen(PORT, () => {
