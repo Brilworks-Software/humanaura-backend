@@ -618,6 +618,31 @@ async function replay(customParams = {}) {
         const text = action.text;
         const ariaLabel = action.ariaLabel;
         
+        // Helper function to generate robust click code with waits and scrolling
+        const generateClickCode = (locatorCode, comment, timeout = 10000) => {
+          return `    let element = ${locatorCode};
+    try {
+      // Wait for element to be visible and attached
+      await element.waitFor({ state: 'visible', timeout: ${timeout} });
+      // Scroll element into view
+      await element.scrollIntoViewIfNeeded();
+      // Small delay to ensure element is ready
+      await page.waitForTimeout(200);
+      // Click the element
+      await element.click({ timeout: ${timeout} });
+      console.log('✓ Clicked: ${comment}');
+    } catch (e) {
+      console.log('⚠️  Click failed: ${comment} - ' + e.message);
+      // Try force click as fallback
+      try {
+        await element.click({ force: true, timeout: 5000 });
+        console.log('✓ Clicked (force): ${comment}');
+      } catch (e2) {
+        console.log('⚠️  Force click also failed: ${comment}');
+      }
+    }`;
+        };
+        
         // For buttons with text or aria-label, use more robust selectors
         if (text || ariaLabel) {
           const comment = text || ariaLabel;
@@ -629,27 +654,41 @@ async function replay(customParams = {}) {
             script += `      // Try clicking by text\n`;
             script += `      let clicked = false;\n`;
             script += `      try {\n`;
-            script += `        await page.getByText('${text.replace(/'/g, "\\'").replace(/"/g, '\\"')}', { exact: false }).first().click({ timeout: 5000 });\n`;
-            script += `        clicked = true;\n`;
+            script += generateClickCode(
+              `page.getByText('${text.replace(/'/g, "\\'").replace(/"/g, '\\"')}', { exact: false }).first()`,
+              comment,
+              5000
+            );
+            script += `\n        clicked = true;\n`;
             script += `      } catch (e1) {\n`;
             if (ariaLabel) {
               script += `        // Try by aria-label\n`;
               script += `        try {\n`;
-              script += `          await page.locator('[aria-label="${ariaLabel.replace(/'/g, "\\'")}"]').first().click({ timeout: 5000 });\n`;
-              script += `          clicked = true;\n`;
+              script += generateClickCode(
+                `page.locator('[aria-label="${ariaLabel.replace(/'/g, "\\'")}"]').first()`,
+                comment,
+                5000
+              );
+              script += `\n          clicked = true;\n`;
               script += `        } catch (e2) {\n`;
             }
             script += `          // Fallback to selector\n`;
-            script += `          await page.locator('${selector}').first().click({ timeout: 5000 });\n`;
-            script += `          clicked = true;\n`;
+            script += generateClickCode(
+              `page.locator('${selector}').first()`,
+              comment,
+              5000
+            );
+            script += `\n          clicked = true;\n`;
             if (ariaLabel) {
               script += `        }\n`;
             }
             script += `      }\n`;
-            script += `      if (clicked) console.log('✓ Clicked: ${comment}');\n`;
           } else if (ariaLabel) {
-            script += `      await page.locator('[aria-label="${ariaLabel.replace(/'/g, "\\'")}"]').first().click({ timeout: 10000 });\n`;
-            script += `      console.log('✓ Clicked: ${comment}');\n`;
+            script += generateClickCode(
+              `page.locator('[aria-label="${ariaLabel.replace(/'/g, "\\'")}"]').first()`,
+              comment,
+              10000
+            );
           }
           
           script += `    } catch (e) {\n`;
@@ -657,12 +696,11 @@ async function replay(customParams = {}) {
           script += `    }\n`;
         } else {
           script += `    // Click: ${selector}\n`;
-          script += `    try {\n`;
-          script += `      await page.locator('${selector}').first().click({ timeout: 10000 });\n`;
-          script += `      console.log('✓ Clicked: ${selector}');\n`;
-          script += `    } catch (e) {\n`;
-          script += `      console.log('⚠️  Click failed: ${selector}');\n`;
-          script += `    }\n`;
+          script += generateClickCode(
+            `page.locator('${selector}').first()`,
+            selector,
+            10000
+          );
         }
         script += `    await page.waitForTimeout(800);\n\n`;
       }
