@@ -1,5 +1,5 @@
 import { chromium } from 'playwright';
-import { existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from 'fs';
+import { existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync, unlinkSync } from 'fs';
 import { join } from 'path';
 import GeminiService from './gemini-service.js';
 
@@ -61,16 +61,19 @@ class RecorderService {
 
     try {
       // Launch browser with persistent context (same profile as agent)
+      // Note: --no-sandbox is not supported when using channel: 'chrome' (system Chrome)
       const contextOptions = {
         headless: false, // Recording always needs headed mode
         channel: 'chrome',
         args: [
-          '--no-sandbox',
+          // '--no-sandbox', // Not supported with system Chrome
           '--disable-dev-shm-usage',
-          '--disable-blink-features=AutomationControlled'
+          '--disable-blink-features=AutomationControlled',
+          '--disable-features=IsolateOrigins,site-per-process'
         ],
         viewport: { width: 1920, height: 1080 },
-        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        ignoreDefaultArgs: ['--enable-automation']
       };
 
       if (existsSync(this.userDataDir)) {
@@ -527,8 +530,14 @@ async function replay(customParams = {}) {
   const context = await chromium.launchPersistentContext(userDataDir, {
     headless: false,
     channel: 'chrome',
-    args: ['--no-sandbox', '--disable-dev-shm-usage'],
-    viewport: { width: 1920, height: 1080 }
+    args: [
+      // '--no-sandbox', // Not supported with system Chrome
+      '--disable-dev-shm-usage',
+      '--disable-blink-features=AutomationControlled',
+      '--disable-features=IsolateOrigins,site-per-process'
+    ],
+    viewport: { width: 1920, height: 1080 },
+    ignoreDefaultArgs: ['--enable-automation']
   });
   
   const page = context.pages()[0] || await context.newPage();
@@ -536,6 +545,7 @@ async function replay(customParams = {}) {
   try {
     // Navigate to start URL
     await page.goto('${startUrl}');
+    await page.waitForLoadState('load');
     console.log('✓ Navigated to ${startUrl}');
     await page.waitForTimeout(1000);
     
@@ -566,6 +576,7 @@ async function replay(customParams = {}) {
       if (action.type === 'goto') {
         script += `    // Navigate to ${action.url}\n`;
         script += `    await page.goto('${action.url}');\n`;
+        script += `    await page.waitForLoadState('load');\n`;
         script += `    await page.waitForTimeout(1000);\n`;
         script += `    console.log('✓ Navigated to ${action.url}');\n\n`;
       } 
@@ -730,12 +741,22 @@ replay(customParams).catch(console.error);
           const dateMatch = content.match(/\/\/ Generated: (.+)/);
           const urlMatch = content.match(/\/\/ Start URL: (.+)/);
           
+          // Extract parameters from comments
+          // Look for lines like: //   {{SEARCH_NAME}}: Name to search for (default: "Virat Kohli")
+          const params = {};
+          const paramRegex = /\/\/\s+\{\{(\w+)\}\}:.+?\(default:\s*"([^"]*)"\)/g;
+          let match;
+          while ((match = paramRegex.exec(content)) !== null) {
+            params[match[1]] = match[2]; // e.g., { SEARCH_NAME: "Virat Kohli" }
+          }
+          
           return {
             fileName: file,
             filePath,
             name: nameMatch ? nameMatch[1] : file.replace('.js', ''),
             generatedDate: dateMatch ? dateMatch[1] : null,
-            startUrl: urlMatch ? urlMatch[1] : null
+            startUrl: urlMatch ? urlMatch[1] : null,
+            params: Object.keys(params).length > 0 ? params : null
           };
         })
         .sort((a, b) => b.generatedDate?.localeCompare(a.generatedDate || '') || 0);
@@ -774,6 +795,8 @@ replay(customParams).catch(console.error);
       if (Object.keys(customParams).length > 0) {
         args.push('--params', JSON.stringify(customParams));
       }
+      
+      console.log(`🔧 Spawn command: node ${args.join(' ')}`);
       
       return new Promise((resolve, reject) => {
         const child = spawn('node', args, {
@@ -814,7 +837,6 @@ replay(customParams).catch(console.error);
     }
 
     try {
-      const { unlinkSync } = require('fs');
       unlinkSync(filePath);
       console.log(`🗑️  Deleted recording: ${fileName}`);
       return { success: true, fileName };

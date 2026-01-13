@@ -34,8 +34,15 @@ class BrowserController {
     }
 
     // Launch browser with anti-detection settings
-    const baseArgs = [
-      '--no-sandbox',
+    // Note: --no-sandbox is only needed for bundled Chromium, not system Chrome
+    const baseArgsForChrome = [
+      // '--no-sandbox', // Not supported when using channel: 'chrome' (system Chrome)
+      '--disable-dev-shm-usage',
+      '--disable-blink-features=AutomationControlled'
+    ];
+    
+    const baseArgsForChromium = [
+      '--no-sandbox', // Needed for bundled Chromium in restricted environments
       '--disable-dev-shm-usage',
       '--disable-blink-features=AutomationControlled'
     ];
@@ -61,7 +68,7 @@ class BrowserController {
         const contextOptions = {
           headless: this.headless,
           channel: 'chrome',
-          args: baseArgs,
+          args: baseArgsForChrome,
           viewport: { width: 1920, height: 1080 },
           userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36'
         };
@@ -104,7 +111,7 @@ class BrowserController {
       
       const launchOptions = {
         headless: this.headless,
-        args: baseArgs
+        args: baseArgsForChromium // Use args with --no-sandbox for bundled Chromium
       };
       
       console.log('🔧 Launch Options:', JSON.stringify(launchOptions, null, 2));

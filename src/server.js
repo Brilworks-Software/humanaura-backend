@@ -15,7 +15,7 @@ const wss = new WebSocketServer({ server });
 // CORS configuration
 app.use(cors({
   origin: '*',
-  methods: ['GET', 'POST', 'OPTIONS'],
+  methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type'],
   credentials: false
 }));
@@ -252,6 +252,8 @@ app.get('/api/recorder/list', (req, res) => {
 app.post('/api/recorder/replay', async (req, res) => {
   try {
     const { fileName, params } = req.body;
+    
+    console.log('🎯 Replay endpoint hit:', { fileName, params });
     
     if (!fileName) {
       return res.status(400).json({ error: 'fileName is required' });
