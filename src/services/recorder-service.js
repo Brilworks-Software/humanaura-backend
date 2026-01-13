@@ -617,25 +617,26 @@ async function replay(customParams = {}) {
         let selector = action.selector.replace(/'/g, "\\'");
         const text = action.text;
         const ariaLabel = action.ariaLabel;
+        const elementVar = `element${index}`; // Unique variable name per action
         
         // Helper function to generate robust click code with waits and scrolling
-        const generateClickCode = (locatorCode, comment, timeout = 10000) => {
-          return `    let element = ${locatorCode};
+        const generateClickCode = (locatorCode, comment, timeout = 10000, varName = elementVar) => {
+          return `    const ${varName} = ${locatorCode};
     try {
       // Wait for element to be visible and attached
-      await element.waitFor({ state: 'visible', timeout: ${timeout} });
+      await ${varName}.waitFor({ state: 'visible', timeout: ${timeout} });
       // Scroll element into view
-      await element.scrollIntoViewIfNeeded();
+      await ${varName}.scrollIntoViewIfNeeded();
       // Small delay to ensure element is ready
       await page.waitForTimeout(200);
       // Click the element
-      await element.click({ timeout: ${timeout} });
+      await ${varName}.click({ timeout: ${timeout} });
       console.log('✓ Clicked: ${comment}');
     } catch (e) {
       console.log('⚠️  Click failed: ${comment} - ' + e.message);
       // Try force click as fallback
       try {
-        await element.click({ force: true, timeout: 5000 });
+        await ${varName}.click({ force: true, timeout: 5000 });
         console.log('✓ Clicked (force): ${comment}');
       } catch (e2) {
         console.log('⚠️  Force click also failed: ${comment}');
@@ -657,7 +658,8 @@ async function replay(customParams = {}) {
             script += generateClickCode(
               `page.getByText('${text.replace(/'/g, "\\'").replace(/"/g, '\\"')}', { exact: false }).first()`,
               comment,
-              5000
+              5000,
+              `${elementVar}_text`
             );
             script += `\n        clicked = true;\n`;
             script += `      } catch (e1) {\n`;
@@ -667,7 +669,8 @@ async function replay(customParams = {}) {
               script += generateClickCode(
                 `page.locator('[aria-label="${ariaLabel.replace(/'/g, "\\'")}"]').first()`,
                 comment,
-                5000
+                5000,
+                `${elementVar}_aria`
               );
               script += `\n          clicked = true;\n`;
               script += `        } catch (e2) {\n`;
@@ -676,7 +679,8 @@ async function replay(customParams = {}) {
             script += generateClickCode(
               `page.locator('${selector}').first()`,
               comment,
-              5000
+              5000,
+              `${elementVar}_selector`
             );
             script += `\n          clicked = true;\n`;
             if (ariaLabel) {
@@ -687,7 +691,8 @@ async function replay(customParams = {}) {
             script += generateClickCode(
               `page.locator('[aria-label="${ariaLabel.replace(/'/g, "\\'")}"]').first()`,
               comment,
-              10000
+              10000,
+              elementVar
             );
           }
           
@@ -845,12 +850,88 @@ replay(customParams).catch(console.error);
    * @param {Object} customParams - Custom parameter values to override defaults
    * @returns {Promise<Object>} Replay result
    */
+  /**
+   * Fix old recordings that have variable redeclaration issues
+   * @param {string} filePath - Path to the recording file
+   */
+  _fixOldRecording(filePath) {
+    try {
+      let content = readFileSync(filePath, 'utf-8');
+      const originalContent = content;
+      
+      // Check if file has the old pattern (multiple "let element" or "const element15" etc.)
+      const hasDuplicateElements = /const element\d+ =/g.test(content) && 
+        (content.match(/const element\d+ =/g) || []).length > 1 &&
+        content.match(/const element(\d+) =/g)?.some((_, i, arr) => {
+          const nums = arr.map(m => parseInt(m.match(/element(\d+)/)?.[1] || '0'));
+          return new Set(nums).size !== nums.length; // Check if all numbers are the same
+        });
+      
+      if (hasDuplicateElements || /let element =/.test(content)) {
+        console.log('🔧 Fixing old recording format...');
+        
+        // Replace all element declarations with unique numbers
+        let counter = 0;
+        const elementMap = new Map();
+        
+        // First pass: replace all declarations
+        content = content.replace(/const element\d+ =/g, () => {
+          const varName = `element${counter}`;
+          elementMap.set(counter, varName);
+          counter++;
+          return `const ${varName} =`;
+        });
+        
+        content = content.replace(/let element =/g, () => {
+          const varName = `element${counter}`;
+          elementMap.set(counter, varName);
+          counter++;
+          return `const ${varName} =`;
+        });
+        
+        // Second pass: replace references in each scope
+        // This is complex, so we'll use a simpler approach - replace all 'element.' with the last declared variable
+        // For a more robust solution, we'd need to parse the AST, but this should work for most cases
+        const elementDeclarations = Array.from(content.matchAll(/const (element\d+) =/g));
+        let lastElementVar = 'element0';
+        
+        for (let i = 0; i < elementDeclarations.length; i++) {
+          const currentVar = elementDeclarations[i][1];
+          const nextVar = i + 1 < elementDeclarations.length ? elementDeclarations[i + 1][1] : null;
+          const startPos = elementDeclarations[i].index;
+          const endPos = nextVar ? content.indexOf(`const ${nextVar} =`, startPos) : content.length;
+          
+          // Replace 'element.' and standalone 'element' in this scope
+          const scope = content.substring(startPos, endPos);
+          const fixedScope = scope
+            .replace(/\belement\./g, `${currentVar}.`)
+            .replace(/\belement\)/g, `${currentVar})`)
+            .replace(/\belement,/g, `${currentVar},`)
+            .replace(/\belement\b(?!\d)/g, currentVar);
+          
+          content = content.substring(0, startPos) + fixedScope + content.substring(endPos);
+          lastElementVar = currentVar;
+        }
+        
+        if (content !== originalContent) {
+          writeFileSync(filePath, content, 'utf-8');
+          console.log('✅ Fixed old recording format');
+        }
+      }
+    } catch (error) {
+      console.warn(`⚠️  Could not fix old recording format: ${error.message}`);
+    }
+  }
+
   async replayRecording(fileName, customParams = {}) {
     const filePath = join(this.recordingsDir, fileName);
     
     if (!existsSync(filePath)) {
       throw new Error(`Recording not found: ${fileName}`);
     }
+
+    // Fix old recordings before replaying
+    this._fixOldRecording(filePath);
 
     console.log(`\n▶️  Replaying recording: ${fileName}`);
     if (Object.keys(customParams).length > 0) {
