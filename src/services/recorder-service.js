@@ -160,7 +160,7 @@ class RecorderService {
    * @private
    */
   _attachRecordingListeners(page) {
-    const actions = this.activeRecording.actions;
+    const actions = this.activeRecording.actions;progress
 
     // Capture page navigation
     page.on('framenavigated', async (frame) => {
